@@ -1,0 +1,519 @@
+#!/usr/bin/env bash
+# Static grep patterns and negative assertions intentionally use literal forms.
+# shellcheck disable=SC2016,SC2251
+set -euo pipefail
+
+ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+DEPLOY="$ROOT_DIR/scripts/minikube/deploy.sh"
+UNDEPLOY="$ROOT_DIR/scripts/minikube/undeploy.sh"
+MAKEFILE="$ROOT_DIR/Makefile"
+
+# Context and chart pinning must be explicit at every Kubernetes/Helm boundary.
+grep -Fq 'KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"' "$DEPLOY"
+grep -Fq 'load_project_config' "$DEPLOY"
+grep -Fq 'load_project_config' "$ROOT_DIR/scripts/arc/setup-qtile-tools.sh"
+grep -Fq 'load_project_config' "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh"
+grep -Fq 'load_project_config' "$ROOT_DIR/scripts/minikube/cleanup-ns.sh"
+grep -Fq 'load_project_config' "$UNDEPLOY"
+! grep -Fq 'export $(grep -v' "$DEPLOY"
+grep -Fq 'minikube start -p "$$profile" --keep-context' "$MAKEFILE"
+grep -Fq 'helm --kube-context "$KUBE_CONTEXT" diff upgrade' "$DEPLOY"
+grep -Fq -- '--version "$ARC_CHART_VERSION"' "$DEPLOY"
+grep -Fq 'readonly ARC_CHART_VERSION="0.13.1"' "$DEPLOY"
+grep -Fq 'if [[ -n "${TOOLCACHE_PVC_YAML:-}" ]]' "$DEPLOY"
+! grep -Fq 'export TOOLCACHE_PVC_YAML="./runners/base/tool-cache-pvc.yaml"' "$DEPLOY"
+for defaults in base qtile job-applier; do
+  grep -q '^export DEFAULT_RUNNERSET_INSTALLATION_NAME=' "$ROOT_DIR/runners/$defaults/defaults.sh"
+done
+! grep -q 'TOOLCACHE_PVC_YAML' "$ROOT_DIR/runners/job-applier/defaults.sh"
+for defaults in base qtile job-applier; do
+  selected=$(DEFAULT_MINIKUBE_PROFILE=staging bash -c "source '$ROOT_DIR/runners/$defaults/defaults.sh'; printf '%s' \"\$DEFAULT_MINIKUBE_PROFILE\"")
+  [[ "$selected" == staging ]]
+done
+
+# Shared controller and tool data are protected from runner teardown/jobs.
+grep -Fq 'REMOVE_CONTROLLER' "$UNDEPLOY"
+grep -Fq 'readOnly: true' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
+grep -Fq 'name: prepared-tool-cache' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
+grep -Fq 'emptyDir: {}' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
+grep -Fq 'autoscalingrunnerset' "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh"
+grep -Fq 'LOCK_NAME="arc-tool-maintenance-lock"' "$ROOT_DIR/scripts/arc/setup-qtile-tools.sh"
+grep -Fq 'LOCK_NAME="arc-tool-maintenance-lock"' "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh"
+
+# CI publishes the tested artifact and never rebuilds in publish.
+WORKFLOW="$ROOT_DIR/.github/workflows/build-images.yaml"
+grep -Fq 'pull_request:' "$WORKFLOW"
+grep -Fq 'contents: read' "$WORKFLOW"
+grep -Fq 'make test-audit' "$WORKFLOW"
+grep -Fq 'actions/upload-artifact@v4' "$WORKFLOW"
+grep -Fq 'docker load --input runner-images.tar' "$WORKFLOW"
+publish_block=$(sed -n '/^  publish:/,$p' "$WORKFLOW")
+! grep -Fq 'docker/build-push-action' <<<"$publish_block"
+python3 - "$WORKFLOW" <<'PY'
+import pathlib
+import sys
+import yaml
+
+data = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+on_cfg = data.get("on") or data.get(True)
+assert ".github/workflows/cleanup-images.yaml" in on_cfg["push"]["paths"]
+assert ".github/workflows/cleanup-images.yaml" in on_cfg["pull_request"]["paths"]
+PY
+
+# Exercise uninstall error handling and locking with mocked commands.
+TEMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TEMP_DIR"' EXIT
+mkdir -p "$TEMP_DIR/bin"
+cat > "$TEMP_DIR/bin/helm" <<'EOF'
+#!/usr/bin/env bash
+printf 'helm %s\n' "$*" >> "${MOCK_LOG:?}"
+case "${HELM_MODE:-success}" in
+  success) exit 0 ;;
+  absent)
+    grep -Fq -- '--ignore-not-found' <<<"$*"
+    # Native Helm suppresses this diagnostic when --ignore-not-found is used.
+    exit 0
+    ;;
+  error) echo 'Error: permission denied' >&2; exit 7 ;;
+  mixed) echo 'Error: permission denied: resource not found' >&2; exit 7 ;;
+  multiline) printf '%s\n%s\n' 'Error: release: not found' 'Error: permission denied' >&2; exit 7 ;;
+esac
+EOF
+cat > "$TEMP_DIR/bin/kubectl" <<'EOF'
+#!/usr/bin/env bash
+echo "kubectl $*" >> "${MOCK_LOG:?}"
+mode="${KUBE_MODE:-}"
+if [[ "$mode" == lock-held || "$mode" == runner-lock-held ]] && [[ "$*" == *"create configmap"* ]]; then
+  exit 1
+fi
+if [[ "$*" == *"get ns"* ]]; then
+  case "$mode" in
+    missing-ns) exit 0 ;;
+    ns-error)
+      echo 'Error from server (Forbidden): namespaces is forbidden' >&2
+      exit 1
+      ;;
+    *) echo 'namespace/qtile-runners' ;;
+  esac
+fi
+if [[ "$*" == *"get autoscalingrunnerset"* ]]; then
+  case "$mode" in
+    scale-set) echo 'autoscalingrunnerset/qtile' ;;
+    no-crd)
+      echo "the server doesn't have a resource type autoscalingrunnerset" >&2
+      exit 1
+      ;;
+    permission)
+      echo 'Error from server (Forbidden): autoscalingrunnersets is forbidden' >&2
+      exit 1
+      ;;
+  esac
+fi
+if [[ "$*" == *"get pods"* ]]; then
+  case "$mode" in
+    runner-pod) echo 'qtile-runner-abc' ;;
+    pod-permission)
+      echo 'Error from server (Forbidden): pods is forbidden' >&2
+      exit 1
+      ;;
+  esac
+fi
+EOF
+chmod +x "$TEMP_DIR/bin/helm" "$TEMP_DIR/bin/kubectl"
+printf 'export DEFAULT_RUNNERSET_INSTALLATION_NAME=runner\nexport DEFAULT_RUNNERS_NAMESPACE=runners\nexport DEFAULT_MINIKUBE_PROFILE=other\n' > "$TEMP_DIR/defaults.sh"
+# A successful uninstall removes the secret only after Helm succeeds.
+MOCK_LOG="$TEMP_DIR/success.log" PATH="$TEMP_DIR/bin:$PATH" FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
+  bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null
+grep -Fq 'delete secret' "$TEMP_DIR/success.log"
+grep -Fq -- 'kubectl --context other' "$TEMP_DIR/success.log"
+# Missing namespace is idempotent and never runs Helm or creates a namespace.
+MOCK_LOG="$TEMP_DIR/missing-ns.log" PATH="$TEMP_DIR/bin:$PATH" KUBE_MODE=missing-ns FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
+  bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null
+! grep -Fq 'helm ' "$TEMP_DIR/missing-ns.log"
+! grep -Fq 'create configmap' "$TEMP_DIR/missing-ns.log"
+! grep -Fq 'delete secret' "$TEMP_DIR/missing-ns.log"
+# Unreachable/forbidden namespace lookup fails closed before Helm or deletion.
+if MOCK_LOG="$TEMP_DIR/ns-error.log" PATH="$TEMP_DIR/bin:$PATH" KUBE_MODE=ns-error FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
+  bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
+  echo "undeploy ignored a namespace lookup error" >&2
+  exit 1
+fi
+! grep -Fq 'helm ' "$TEMP_DIR/ns-error.log"
+# Missing releases are ignored, while real failures preserve exit status and release the lock.
+MOCK_LOG="$TEMP_DIR/absent.log" PATH="$TEMP_DIR/bin:$PATH" HELM_MODE=absent FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
+  bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null
+grep -Fq -- '--ignore-not-found' "$TEMP_DIR/absent.log"
+err_status=0
+MOCK_LOG="$TEMP_DIR/error.log" PATH="$TEMP_DIR/bin:$PATH" HELM_MODE=error FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
+  bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1 || err_status=$?
+if [[ "$err_status" -ne 7 ]]; then
+  echo "undeploy failed with status $err_status instead of preserving Helm exit 7" >&2
+  exit 1
+fi
+! grep -Fq 'delete secret' "$TEMP_DIR/error.log"
+grep -Fq 'delete configmap arc-tool-maintenance-lock' "$TEMP_DIR/error.log"
+if MOCK_LOG="$TEMP_DIR/mixed.log" PATH="$TEMP_DIR/bin:$PATH" HELM_MODE=mixed FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
+  bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
+  echo "undeploy accepted a mixed Helm error" >&2
+  exit 1
+fi
+! grep -Fq 'delete secret' "$TEMP_DIR/mixed.log"
+if MOCK_LOG="$TEMP_DIR/multiline.log" PATH="$TEMP_DIR/bin:$PATH" HELM_MODE=multiline FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
+  bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
+  echo "undeploy accepted a multiline Helm error" >&2
+  exit 1
+fi
+! grep -Fq 'delete secret' "$TEMP_DIR/multiline.log"
+# A held runner lock refuses undeploy before Helm or deletion commands.
+if MOCK_LOG="$TEMP_DIR/runner-lock.log" PATH="$TEMP_DIR/bin:$PATH" KUBE_MODE=runner-lock-held \
+  FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
+  echo "undeploy ignored a held runner lock" >&2
+  exit 1
+fi
+! grep -Fq 'helm uninstall' "$TEMP_DIR/runner-lock.log"
+! grep -Fq 'delete secret' "$TEMP_DIR/runner-lock.log"
+# Tool setup refuses an installed scale set or active pod before touching the PVC/debug pod,
+# tolerates an absent ARC CRD on first deploy, and fails closed on inaccessible state.
+for fail_mode in scale-set runner-pod permission pod-permission ns-error; do
+  if (cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/setup-$fail_mode.log" KUBE_MODE="$fail_mode" \
+    PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
+    bash scripts/arc/setup-qtile-tools.sh) >/dev/null 2>&1; then
+    echo "tool setup accepted mode $fail_mode" >&2
+    exit 1
+  fi
+  ! grep -Fq ' apply ' "$TEMP_DIR/setup-$fail_mode.log"
+done
+(cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/setup-no-crd.log" KUBE_MODE=no-crd \
+  PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
+  bash scripts/arc/setup-qtile-tools.sh) >/dev/null 2>&1
+grep -Fq ' apply ' "$TEMP_DIR/setup-no-crd.log"
+# Make's repeat path executes ensure-qtile-tools.sh directly, skips mutation for an
+# installed set, tolerates an absent ARC CRD on fresh setup, and fails closed on errors.
+[[ -x "$ROOT_DIR/scripts/arc/ensure-qtile-tools.sh" ]]
+(cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/repeat.log" KUBE_MODE=scale-set \
+  PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
+  ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1
+! grep -Fq ' apply ' "$TEMP_DIR/repeat.log"
+(cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/first.log" KUBE_MODE=no-crd \
+  PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
+  ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1
+grep -Fq ' apply ' "$TEMP_DIR/first.log"
+for fail_mode in permission ns-error; do
+  if (cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/ensure-$fail_mode.log" KUBE_MODE="$fail_mode" \
+    PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
+    ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1; then
+    echo "ensure-qtile-tools treated $fail_mode as absent" >&2
+    exit 1
+  fi
+  ! grep -Fq ' apply ' "$TEMP_DIR/ensure-$fail_mode.log"
+done
+# Cleanup refuses when its cluster-side lock is already held.
+if MOCK_LOG="$TEMP_DIR/cleanup-lock.log" KUBE_MODE=lock-held PATH="$TEMP_DIR/bin:$PATH" \
+  bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" </dev/null >/dev/null 2>&1; then
+  echo "tool cleanup ignored a held maintenance lock" >&2
+  exit 1
+fi
+# Qtile tool cleanup checks namespace state before creating a lock.
+MOCK_LOG="$TEMP_DIR/cleanup-missing-ns.log" KUBE_MODE=missing-ns PATH="$TEMP_DIR/bin:$PATH" \
+  bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" </dev/null >/dev/null
+! grep -Fq 'create configmap' "$TEMP_DIR/cleanup-missing-ns.log"
+! grep -Fq 'delete ' "$TEMP_DIR/cleanup-missing-ns.log"
+! grep -Fq 'get autoscalingrunnerset' "$TEMP_DIR/cleanup-missing-ns.log"
+! grep -Fq 'get pods' "$TEMP_DIR/cleanup-missing-ns.log"
+if MOCK_LOG="$TEMP_DIR/cleanup-ns-error.log" KUBE_MODE=ns-error PATH="$TEMP_DIR/bin:$PATH" \
+  bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" </dev/null >/dev/null 2>&1; then
+  echo "tool cleanup treated an inaccessible namespace as absent" >&2
+  exit 1
+fi
+! grep -Fq 'create configmap' "$TEMP_DIR/cleanup-ns-error.log"
+! grep -Fq 'delete ' "$TEMP_DIR/cleanup-ns-error.log"
+printf 'n\n' | MOCK_LOG="$TEMP_DIR/cleanup-normal.log" PATH="$TEMP_DIR/bin:$PATH" \
+  bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" >/dev/null
+grep -Fq 'get ns qtile-runners' "$TEMP_DIR/cleanup-normal.log"
+grep -Fq 'create configmap arc-tool-maintenance-lock' "$TEMP_DIR/cleanup-normal.log"
+grep -Fq 'delete configmap arc-tool-maintenance-lock' "$TEMP_DIR/cleanup-normal.log"
+
+# Namespace fallback cleanup preserves the held lock until undeploy's namespace teardown finishes.
+LOCK_BIN="$TEMP_DIR/lock-bin"
+LOCK_STATE="$TEMP_DIR/lock-state"
+LOCK_LOG="$TEMP_DIR/namespace-lock.log"
+mkdir -p "$LOCK_BIN" "$LOCK_STATE"
+cat > "$LOCK_BIN/kubectl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'kubectl %s\n' "$*" >> "${MOCK_LOG:?}"
+state=${LOCK_STATE:?}
+case "$*" in
+  *"get ns qtile-runners"*) echo namespace/qtile-runners ;;
+  *"create configmap arc-tool-maintenance-lock"*)
+    if [[ -e "$state/lock" ]]; then exit 1; fi
+    touch "$state/lock"
+    ;;
+  *"delete ns qtile-runners"*)
+    echo 'namespace deletion blocked by finalizer' >&2
+    exit 1
+    ;;
+  *"api-resources"*) printf 'configmaps\n' ;;
+  *"get configmaps"*) printf 'configmap/arc-tool-maintenance-lock\nconfigmap/arbitrary\n' ;;
+  *"delete configmap --all"*)
+    [[ "$*" == *'metadata.name!=arc-tool-maintenance-lock'* ]] || exit 1
+    ;;
+  *"delete configmap arc-tool-maintenance-lock"*) rm -f "$state/lock" ;;
+esac
+EOF
+chmod +x "$LOCK_BIN/kubectl"
+printf 'export DEFAULT_RUNNERSET_INSTALLATION_NAME=qtile\nexport DEFAULT_RUNNERS_NAMESPACE=qtile-runners\nexport DEFAULT_SECRET_NAME=secret\n' > "$TEMP_DIR/lock-defaults.sh"
+printf 'y\n' | \
+  MOCK_LOG="$LOCK_LOG" LOCK_STATE="$LOCK_STATE" PATH="$LOCK_BIN:$TEMP_DIR/bin:$PATH" \
+  FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true bash "$UNDEPLOY" "$TEMP_DIR/lock-defaults.sh" >/dev/null
+# The fallback cleans ordinary resources, excludes the lock, and releases it only after namespace teardown.
+grep -Fq 'delete all --all --ignore-not-found' "$LOCK_LOG"
+grep -Fq 'delete pvc --all --ignore-not-found' "$LOCK_LOG"
+grep -Fq 'delete configmap --all --ignore-not-found --field-selector metadata.name!=arc-tool-maintenance-lock' "$LOCK_LOG"
+grep -Fq 'delete secret --all --ignore-not-found' "$LOCK_LOG"
+grep -Fq 'delete serviceaccount --all --ignore-not-found' "$LOCK_LOG"
+namespace_delete_line=$(grep -n 'delete ns qtile-runners' "$LOCK_LOG" | head -n1 | cut -d: -f1)
+lock_release_line=$(grep -n 'delete configmap arc-tool-maintenance-lock' "$LOCK_LOG" | tail -n1 | cut -d: -f1)
+[[ "$lock_release_line" -gt "$namespace_delete_line" ]]
+# Namespace cleanup can acquire the lock again after the fallback completed and released it.
+printf 'n\n' | MOCK_LOG="$TEMP_DIR/namespace-lock-reacquire.log" LOCK_STATE="$LOCK_STATE" \
+  PATH="$LOCK_BIN:$TEMP_DIR/bin:$PATH" bash "$ROOT_DIR/scripts/minikube/cleanup-ns.sh" qtile-runners >/dev/null
+
+grep -Fq 'create configmap arc-tool-maintenance-lock' "$TEMP_DIR/namespace-lock-reacquire.log"
+grep -Fq 'delete configmap arc-tool-maintenance-lock' "$TEMP_DIR/namespace-lock-reacquire.log"
+
+# Execute each runner init command against a private copy of a minimal prepared tree.
+# This verifies job mutations stay private rather than merely checking YAML text.
+TOOL_BIN="$TEMP_DIR/tool-bin"
+mkdir -p "$TOOL_BIN"
+cat > "$TOOL_BIN/chown" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$TOOL_BIN/sudo" <<'EOF'
+#!/usr/bin/env bash
+exec "$@"
+EOF
+chmod +x "$TOOL_BIN/chown" "$TOOL_BIN/sudo"
+extract_init() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+import yaml
+
+values, script_path, source, target = sys.argv[1:]
+data = yaml.safe_load(open(values, encoding="utf-8"))
+script = data["template"]["spec"]["initContainers"][1]["args"][0]
+script = script.replace("/opt/shared-toolcache", source)
+script = script.replace("/opt/hostedtoolcache", target)
+open(script_path, "w", encoding="utf-8").write(script)
+PY
+}
+run_private_tool_init() {
+  local values=$1 source=$2 target=$3 script="$TEMP_DIR/tool-init.sh"
+  extract_init "$values" "$script" "$source" "$target"
+  PATH="$TOOL_BIN:$PATH" bash "$script"
+}
+for values in "$ROOT_DIR/runners/base/values.runner-set.yaml" \
+  "$ROOT_DIR/runners/qtile/values.runner-set.yaml"; do
+  source_tree="$TEMP_DIR/source-$(basename "$(dirname "$values")")"
+  private_tree="$TEMP_DIR/private-$(basename "$(dirname "$values")")"
+  rm -rf "$source_tree" "$private_tree"
+  mkdir -p "$source_tree/cargo/bin" \
+    "$source_tree/rustup/toolchains/stable-1.0/bin" "$source_tree/uv/bin" \
+    "$private_tree"
+  printf 'rustup source\n' > "$source_tree/cargo/bin/rustup"
+  ln -s rustup "$source_tree/cargo/bin/cargo"
+  ln -s rustup "$source_tree/cargo/bin/rustc"
+  printf 'toolchain source\n' > "$source_tree/rustup/toolchains/stable-1.0/bin/rustc"
+  ln -s stable-1.0 "$source_tree/rustup/toolchains/stable"
+  printf 'settings source\n' > "$source_tree/rustup/settings.toml"
+  printf 'uv source\n' > "$source_tree/uv/bin/uv"
+  chmod +x "$source_tree/cargo/bin/rustup" "$source_tree/uv/bin/uv"
+  chmod -R a-w "$source_tree"
+  source_hash=$(sha256sum "$source_tree/cargo/bin/rustup" \
+    "$source_tree/rustup/toolchains/stable-1.0/bin/rustc" \
+    "$source_tree/uv/bin/uv")
+  run_private_tool_init "$values" "$source_tree" "$private_tree"
+  [[ -L "$private_tree/cargo/bin/rustc" ]]
+  [[ "$(readlink "$private_tree/cargo/bin/rustc")" == rustup ]]
+  [[ -L "$private_tree/rustup/toolchains/stable" ]]
+  [[ -x "$private_tree/uv/bin/uv" ]]
+  [[ -w "$private_tree/cargo/bin/rustup" ]]
+  printf 'private toolchain mutation\n' > "$private_tree/rustup/toolchains/stable/bin/rustc"
+  rm "$private_tree/cargo/bin/cargo"
+  printf 'private lock\n' > "$private_tree/.rustup-toolchain.lock"
+  mkdir -p "$private_tree/cargo/registry" "$private_tree/uv-cache"
+  printf 'private cache\n' > "$private_tree/cargo/registry/index"
+  [[ "$source_hash" == "$(sha256sum "$source_tree/cargo/bin/rustup" \
+    "$source_tree/rustup/toolchains/stable-1.0/bin/rustc" \
+    "$source_tree/uv/bin/uv")" ]]
+  python3 - "$source_tree" "$private_tree" <<'PY'
+import os
+import pathlib
+import sys
+
+source, private = map(pathlib.Path, sys.argv[1:])
+for path in private.rglob("*"):
+    if path.is_symlink() and os.path.realpath(path).startswith(str(source) + os.sep):
+        raise SystemExit(f"private tool symlink points at source: {path}")
+PY
+  chmod -R u+w "$source_tree" "$private_tree"
+  rm -rf "$source_tree" "$private_tree"
+  mkdir -p "$source_tree" "$private_tree"
+  run_private_tool_init "$values" "$source_tree" "$private_tree"
+  [[ -d "$private_tree/cargo/bin" && -d "$private_tree/rustup/toolchains" ]]
+  [[ -d "$private_tree/uv/bin" && -d "$private_tree/uv-cache" ]]
+done
+
+# Exercise the real Make dependency graph in an isolated fixture. .env selects
+# staging while the ambient environment selects another profile; every shimmed
+# boundary must still receive staging.
+MAKE_FIXTURE="$TEMP_DIR/make-fixture"
+MAKE_BIN="$TEMP_DIR/make-bin"
+MAKE_LOG="$TEMP_DIR/make.log"
+mkdir -p "$MAKE_FIXTURE/scripts/minikube" "$MAKE_FIXTURE/scripts/arc" \
+  "$MAKE_FIXTURE/runners/qtile" "$MAKE_BIN"
+cp "$ROOT_DIR/Makefile" "$MAKE_FIXTURE/Makefile"
+cp "$ROOT_DIR/scripts/arc/ensure-qtile-tools.sh" "$MAKE_FIXTURE/scripts/arc/ensure-qtile-tools.sh"
+mkdir -p "$MAKE_FIXTURE/scripts/lib"
+cp "$ROOT_DIR/scripts/lib/load-config.sh" "$MAKE_FIXTURE/scripts/lib/load-config.sh"
+printf 'DEFAULT_MINIKUBE_PROFILE=staging\n' > "$MAKE_FIXTURE/.env"
+printf 'export DEFAULT_MINIKUBE_PROFILE="${DEFAULT_MINIKUBE_PROFILE:-prod}"\n' \
+  > "$MAKE_FIXTURE/runners/qtile/defaults.sh"
+cat > "$MAKE_BIN/minikube" <<EOF
+#!/usr/bin/env bash
+printf 'minikube:%s:%s\\n' "\$*" "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+if [[ "\${1:-}" == status ]]; then echo Stopped; fi
+EOF
+cat > "$MAKE_BIN/kubectl" <<EOF
+#!/usr/bin/env bash
+printf 'kubectl:%s:%s\\n' "\$*" "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+EOF
+cat > "$MAKE_BIN/helm" <<EOF
+#!/usr/bin/env bash
+printf 'helm:%s:%s\\n' "\$*" "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+EOF
+cat > "$MAKE_FIXTURE/scripts/minikube/label-runner-nodes.sh" <<EOF
+#!/usr/bin/env bash
+printf 'label:%s:%s\\n' "\$1" "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+EOF
+cat > "$MAKE_FIXTURE/scripts/minikube/harden-ssh.sh" <<EOF
+#!/usr/bin/env bash
+printf 'harden:%s\\n' "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+EOF
+cat > "$MAKE_FIXTURE/scripts/arc/setup-qtile-tools.sh" <<EOF
+#!/usr/bin/env bash
+source "$MAKE_FIXTURE/scripts/lib/load-config.sh"
+load_project_config "$MAKE_FIXTURE"
+printf 'setup:%s\\n' "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+kubectl --context "\${DEFAULT_MINIKUBE_PROFILE}" get ns
+EOF
+cat > "$MAKE_FIXTURE/scripts/minikube/deploy.sh" <<EOF
+#!/usr/bin/env bash
+source "$MAKE_FIXTURE/scripts/lib/load-config.sh"
+load_project_config "$MAKE_FIXTURE"
+source "\$1"
+printf 'deploy:%s\\n' "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+helm --kube-context "\${DEFAULT_MINIKUBE_PROFILE}" upgrade --install
+EOF
+cat > "$MAKE_FIXTURE/scripts/arc/cleanup-qtile-tools.sh" <<EOF
+#!/usr/bin/env bash
+source "$MAKE_FIXTURE/scripts/lib/load-config.sh"
+load_project_config "$MAKE_FIXTURE"
+printf 'cleanup:%s\\n' "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
+kubectl --context "\${DEFAULT_MINIKUBE_PROFILE}" get ns
+EOF
+chmod +x "$MAKE_BIN"/* "$MAKE_FIXTURE/scripts"/{minikube,arc}/*.sh
+DEFAULT_MINIKUBE_PROFILE=other PATH="$MAKE_BIN:$PATH" MAKE_LOG="$MAKE_LOG" \
+  make --no-print-directory -s -C "$MAKE_FIXTURE" \
+  DEFAULTS=runners/qtile/defaults.sh deploy-qtile cleanup-qtile-tools >/dev/null
+! grep -Fq ':other' "$MAKE_LOG"
+grep -Fq -- '--keep-context' "$MAKE_LOG"
+for boundary in minikube kubectl helm label harden setup deploy cleanup; do
+  grep -Eq "^${boundary}:.*:staging$|^${boundary}:staging$" "$MAKE_LOG"
+done
+: > "$MAKE_LOG"
+DEFAULT_MINIKUBE_PROFILE=ambient PATH="$MAKE_BIN:$PATH" MAKE_LOG="$MAKE_LOG" \
+  make --no-print-directory -s -C "$MAKE_FIXTURE" \
+  DEFAULTS=runners/qtile/defaults.sh DEFAULT_MINIKUBE_PROFILE=explicit \
+  deploy-qtile cleanup-qtile-tools >/dev/null
+! grep -Fq ':staging' "$MAKE_LOG"
+! grep -Fq ':ambient' "$MAKE_LOG"
+for boundary in minikube kubectl helm label harden setup deploy cleanup; do
+  grep -Eq "^${boundary}:.*:explicit$|^${boundary}:explicit$" "$MAKE_LOG"
+done
+
+help_output=$(make --no-print-directory -C "$ROOT_DIR" help)
+grep -Fq 'test-audit' <<<"$help_output"
+
+# Direct entrypoints use the .env profile when unset and respect explicit
+# environment overrides without touching the real project config.
+DIRECT_FIXTURE="$TEMP_DIR/direct-fixture"
+DIRECT_BIN="$TEMP_DIR/direct-bin"
+DIRECT_LOG="$TEMP_DIR/direct.log"
+mkdir -p "$DIRECT_FIXTURE/scripts/arc" "$DIRECT_FIXTURE/scripts/minikube" \
+  "$DIRECT_FIXTURE/scripts/lib" "$DIRECT_FIXTURE/runners/qtile" \
+  "$DIRECT_FIXTURE/tests/cluster" "$DIRECT_BIN"
+cp "$ROOT_DIR/scripts/lib/load-config.sh" "$DIRECT_FIXTURE/scripts/lib/load-config.sh"
+for script in setup-qtile-tools cleanup-qtile-tools; do
+  cp "$ROOT_DIR/scripts/arc/$script.sh" "$DIRECT_FIXTURE/scripts/arc/$script.sh"
+done
+for script in undeploy cleanup-ns harden-ssh label-runner-nodes; do
+  cp "$ROOT_DIR/scripts/minikube/$script.sh" "$DIRECT_FIXTURE/scripts/minikube/$script.sh"
+done
+cp "$ROOT_DIR/tests/cluster/verify_health.sh" "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
+cp "$ROOT_DIR/runners/qtile/defaults.sh" "$DIRECT_FIXTURE/runners/qtile/defaults.sh"
+printf 'DEFAULT_MINIKUBE_PROFILE=staging\n' > "$DIRECT_FIXTURE/.env"
+cat > "$DIRECT_FIXTURE/scripts/qtile-defaults.sh" <<'EOF'
+export DEFAULT_RUNNERSET_INSTALLATION_NAME=qtile
+export DEFAULT_RUNNERS_NAMESPACE=qtile-runners
+export DEFAULT_SECRET_NAME=secret
+EOF
+cat > "$DIRECT_BIN/kubectl" <<EOF
+#!/usr/bin/env bash
+printf 'kubectl:%s\n' "\$*" >> "$DIRECT_LOG"
+case "\$*" in
+  *"get ns"*) echo namespace/qtile-runners ;;
+  *"get pod debug"*) echo pod/debug ;;
+  *"get nodes"*) echo node/n1 ;;
+  *"get node/n1"*) echo '{"metadata":{"labels":{"node-role":"worker"}}}' ;;
+  *"get pods -n arc-systems"*) echo 'listener-1 Running' ;;
+  *"get pods -n qtile-runners debug"*) echo 'debug 1/1 Running' ;;
+esac
+EOF
+cat > "$DIRECT_BIN/helm" <<EOF
+#!/usr/bin/env bash
+printf 'helm:%s\n' "\$*" >> "$DIRECT_LOG"
+EOF
+cat > "$DIRECT_BIN/minikube" <<EOF
+#!/usr/bin/env bash
+printf 'minikube:%s\n' "\$*" >> "$DIRECT_LOG"
+EOF
+chmod +x "$DIRECT_BIN"/* "$DIRECT_FIXTURE/scripts"/{arc,minikube}/*.sh "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
+run_direct_suite() {
+  (
+    cd "$DIRECT_FIXTURE"
+    PATH="$DIRECT_BIN:$PATH" bash scripts/arc/setup-qtile-tools.sh >/dev/null
+    printf 'y\ny\n' | PATH="$DIRECT_BIN:$PATH" bash scripts/arc/cleanup-qtile-tools.sh >/dev/null
+    FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true PATH="$DIRECT_BIN:$PATH" \
+      bash scripts/minikube/undeploy.sh scripts/qtile-defaults.sh >/dev/null
+    printf 'y\n' | PATH="$DIRECT_BIN:$PATH" bash scripts/minikube/cleanup-ns.sh qtile-runners >/dev/null
+    PATH="$DIRECT_BIN:$PATH" bash scripts/minikube/harden-ssh.sh >/dev/null
+    PATH="$DIRECT_BIN:$PATH" bash scripts/minikube/label-runner-nodes.sh >/dev/null
+    PATH="$DIRECT_BIN:$PATH" bash tests/cluster/verify_health.sh >/dev/null
+  )
+}
+(unset DEFAULT_MINIKUBE_PROFILE; run_direct_suite)
+! grep -Fq -- 'prod' "$DIRECT_LOG"
+grep -Fq -- '--context staging' "$DIRECT_LOG"
+grep -Fq -- '--kube-context staging' "$DIRECT_LOG"
+grep -Fq -- '-p staging' "$DIRECT_LOG"
+
+: > "$DIRECT_LOG"
+DEFAULT_MINIKUBE_PROFILE=explicit run_direct_suite
+! grep -Fq -- 'staging' "$DIRECT_LOG"
+grep -Fq -- '--context explicit' "$DIRECT_LOG"
+grep -Fq -- '--kube-context explicit' "$DIRECT_LOG"
+grep -Fq -- '-p explicit' "$DIRECT_LOG"
+
+echo "Audit finding regressions passed."

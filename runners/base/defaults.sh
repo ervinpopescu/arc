@@ -6,7 +6,7 @@ export DEFAULT_RUNNERS_NAMESPACE="base-runners"
 export DEFAULT_SECRET_NAME="pre-defined-secret"
 export DEFAULT_OVERRIDES_PATH="./runners/base/values.runner-set.yaml"
 export TOOLCACHE_PVC_YAML=./runners/base/manifests/tool-cache-pvc.yaml
-export DEFAULT_MINIKUBE_PROFILE="prod"
+export DEFAULT_MINIKUBE_PROFILE="${DEFAULT_MINIKUBE_PROFILE:-prod}"
 export MINIKUBE_DRIVER="kvm2"
 # Uncomment and set MIN_NODES > 1 to provision a multi-node cluster.
 # MINIKUBE_CNI must also be set to a CNI that supports cross-node networking (calico, flannel, cilium).

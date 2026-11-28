@@ -31,6 +31,38 @@ template:
         volumeMounts:
           - name: work
             mountPath: /home/runner/_work
+      - name: prepare-tool-cache
+        image: ghcr.io/ervinpopescu/qtile-custom-runner:fedora-44
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            set -eu
+            src=/opt/shared-toolcache
+            dst=/opt/hostedtoolcache
+            mkdir -p "$dst/cargo/bin" \
+              "$dst/rustup/toolchains" "$dst/uv/bin" "$dst/uv-cache"
+            if [ -d "$src/cargo/bin" ]; then
+              cp -a "$src/cargo/bin/." "$dst/cargo/bin/"
+            fi
+            if [ -d "$src/rustup/toolchains" ]; then
+              cp -a "$src/rustup/toolchains/." "$dst/rustup/toolchains/"
+            fi
+            for metadata in settings.toml update-hashes; do
+              if [ -e "$src/rustup/$metadata" ]; then
+                cp -a "$src/rustup/$metadata" "$dst/rustup/$metadata"
+              fi
+            done
+            if [ -d "$src/uv/bin" ]; then
+              cp -a "$src/uv/bin/." "$dst/uv/bin/"
+            fi
+            sudo chown -R 1001:123 "$dst"
+            sudo chmod -R u+rwX "$dst"
+        volumeMounts:
+          - name: prepared-tool-cache
+            mountPath: /opt/shared-toolcache
+            readOnly: true
+          - name: tool-cache
+            mountPath: /opt/hostedtoolcache
     dnsPolicy: "ClusterFirst"
     dnsConfig:
       options:
@@ -59,6 +91,14 @@ template:
             value: "false"
           - name: AGENT_TOOLSDIRECTORY
             value: /opt/hostedtoolcache
+          - name: RUSTUP_HOME
+            value: /opt/hostedtoolcache/rustup
+          - name: CARGO_HOME
+            value: /opt/hostedtoolcache/cargo
+          - name: PATH
+            value: "/opt/hostedtoolcache/cargo/bin:\
+              /opt/hostedtoolcache/uv/bin:\
+              /usr/local/bin:/usr/bin:/bin"
           - name: UV_CACHE_DIR
             value: /opt/hostedtoolcache/uv-cache
         volumeMounts:
@@ -66,16 +106,21 @@ template:
             mountPath: /home/runner/_work
           - name: tool-cache
             mountPath: /opt/hostedtoolcache
+          - name: prepared-tool-cache
+            mountPath: /opt/shared-toolcache
+            readOnly: true
     volumes:
       - name: work
         ephemeral:
           volumeClaimTemplate:
             spec:
-              accessModes: [ "ReadWriteOnce" ]
+              accessModes: ["ReadWriteOnce"]
               resources:
                 requests:
                   storage: 1Gi
       - name: tool-cache
+        emptyDir: {}
+      - name: prepared-tool-cache
         persistentVolumeClaim:
           claimName: tool-cache-runnerset
 

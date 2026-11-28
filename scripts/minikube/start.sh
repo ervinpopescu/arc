@@ -1,7 +1,12 @@
 #!/bin/bash
 set -eo pipefail
 
-DEFAULTS="${1:-$(dirname "$0")/../../runners/qtile/defaults.sh}"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/load-config.sh"
+load_project_config "$SCRIPT_DIR/../.."
+
+DEFAULTS="${1:-$SCRIPT_DIR/../../runners/qtile/defaults.sh}"
 # shellcheck source=/dev/null
 source "$DEFAULTS"
 
