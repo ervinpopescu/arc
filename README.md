@@ -55,7 +55,7 @@ make push
 
 ### 2. Deploy Runners
 
-Deploy the controller and a runner scale set. Prompts for your GitHub PAT if `GITHUB_TOKEN` is not set. The deploy script will start the minikube cluster automatically if it is not already running.
+Deploy the controller and a runner scale set. Prompts for your GitHub PAT if `GITHUB_TOKEN` is not set. The `make deploy-base` and `make deploy-qtile` targets ensure the configured Minikube profile is running; direct `scripts/minikube/deploy.sh` invocation requires an already-running profile.
 
 ```bash
 # Deploy base runner set
@@ -71,10 +71,21 @@ export GITHUB_TOKEN=your_pat_here
 make deploy-base
 ```
 
+Runner undeploy preserves the shared ARC controller used by both runner sets.
+To remove that controller separately, set `REMOVE_CONTROLLER=true` and confirm
+its removal. Stop the qtile runner set before maintaining or clearing its shared
+tool PVC; the maintenance scripts refuse while runners or the scale set exist.
+
+Prepared Rust toolchains and cargo/uv executables are copied from the read-only
+PVC into each runner pod at startup. Homes, locks, registries, downloads, and
+build caches are private per pod; this preserves job installs/removals but adds
+startup copy time and per-pod disk use.
+
 ### 3. Cleanup
 
 ```bash
-make undeploy-base   # Uninstall runner set
+make undeploy-base   # Uninstall runner set (preserves shared controller)
+make undeploy-qtile   # Uninstall runner set (preserves shared controller)
 make cleanup-base    # Force-delete stuck namespace
 ```
 
@@ -98,6 +109,11 @@ Cluster settings live in `runners/*/defaults.sh` and are consumed by `scripts/mi
 
 The `kvm2` driver runs each node as a KVM virtual machine via libvirt. It requires `/dev/kvm` access (world-accessible on Arch by default) and the `libvirt` group.
 
+`DEFAULT_MINIKUBE_PROFILE` is resolved once for a Make invocation: an explicit
+`.env` or environment value is preserved by the shipped defaults and passed to
+cluster startup, infrastructure, runner deployment, and cleanup. Direct scripts
+also use the profile in their sourced defaults.
+
 ## Rootless Operation
 
 The deployment is fully rootless — no `sudo` is needed for `kubectl`, `minikube`, or `helm`. The only operations that require elevated privileges are:
@@ -115,11 +131,15 @@ Fedora-based image extending `qtile-ci-base`. Includes:
 - ARC runner binary and container hooks
 - `cargo-binstall` (installed to `/usr/local/bin` for use in CI jobs)
 
+Pull requests (including fork PRs) run the read-only lint and image test jobs;
+publication is restricted to the protected `main` branch. Configure any required
+branch-protection status checks in repository settings.
+
 ## Monitoring
 ```bash
 make deploy-monitoring   # Deploy Prometheus lite + metrics-server
 make get-vpa-recommendations
-kubectl --namespace monitoring port-forward svc/prometheus-operated 9090:9090
+kubectl --namespace monitoring port-forward svc/prometheus 9090:9090
 ```
 
 ## Related Repositories

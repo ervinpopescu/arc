@@ -6,7 +6,7 @@ export DEFAULT_RUNNERS_NAMESPACE="qtile-runners"
 export DEFAULT_SECRET_NAME="pre-defined-secret"
 export DEFAULT_OVERRIDES_PATH="./runners/qtile/values.runner-set.yaml"
 export TOOLCACHE_PVC_YAML=./runners/qtile/manifests/tool-cache-pvc.yaml
-export DEFAULT_MINIKUBE_PROFILE="prod"
+export DEFAULT_MINIKUBE_PROFILE="${DEFAULT_MINIKUBE_PROFILE:-prod}"
 export MINIKUBE_DRIVER="kvm2"
 export MINIKUBE_EXTRA_ARGS="--memory=8192 --disk-size=50g --container-runtime=containerd"
 # Uncomment and set MIN_NODES > 1 to provision a multi-node cluster.

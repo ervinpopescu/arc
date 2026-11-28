@@ -6,7 +6,7 @@ ifneq (,$(wildcard ./.env))
 	export
 endif
 
-.PHONY: help build push ensure-cluster harden-ssh deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-all pre-commit
+.PHONY: help build push ensure-cluster harden-ssh deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-all test-audit pre-commit
 
 help:
 	@echo "Usage: make [target]"
@@ -31,7 +31,8 @@ help:
 	@echo "  test-images               Verify binaries and permissions in custom images"
 	@echo "  test-manifests            Lint and template Helm manifests"
 	@echo "  test-cluster              Verify live cluster state and PVC access"
-	@echo "  test-all                  Run all automated tests"
+	@echo "  test-audit                Run deployment and workflow audit regressions"
+	@echo "  test-all                  Run manifests, audit, and image tests"
 	@echo "  pre-commit                Run pre-commit hooks on all files"
 
 build:
@@ -48,7 +49,7 @@ ensure-cluster:
 	  if ! minikube status -p "$$profile" 2>/dev/null | grep -q Running; then \
 	    nodes_arg=""; \
 	    [[ "$${MIN_NODES:-1}" -gt 1 ]] && nodes_arg="--nodes=$${MIN_NODES}"; \
-	    minikube start -p "$$profile" \
+	    minikube start -p "$$profile" --keep-context \
 	      --driver="$${MINIKUBE_DRIVER:-kvm2}" \
 	      --cni="$${MINIKUBE_CNI:-calico}" \
 	      $$nodes_arg \
@@ -66,28 +67,31 @@ harden-ssh:
 	  DEFAULT_MINIKUBE_PROFILE="$${DEFAULT_MINIKUBE_PROFILE:-prod}" ./scripts/minikube/harden-ssh.sh'
 
 deploy-monitoring:
-	kubectl apply -f runners/base/manifests/prometheus-lite.yaml
-	minikube addons enable metrics-server -p prod
+	@bash -c 'source $(DEFAULTS) && profile=$${DEFAULT_MINIKUBE_PROFILE:-prod} && \
+	  kubectl --context "$$profile" apply -f runners/base/manifests/prometheus-lite.yaml && \
+	  minikube addons enable metrics-server -p "$$profile"'
 
 VPA_DEPLOY_REF := 3d7edbfc3eff24061d90b8d4b592853b806f9314
 VPA_DEPLOY_URL := https://raw.githubusercontent.com/kubernetes/autoscaler/$(VPA_DEPLOY_REF)/vertical-pod-autoscaler/deploy
 
 deploy-vpa-crds:
-	kubectl apply -f $(VPA_DEPLOY_URL)/vpa-v1-crd-gen.yaml
+	@bash -c 'source $(DEFAULTS) && profile=$${DEFAULT_MINIKUBE_PROFILE:-prod} && \
+	  kubectl --context "$$profile" apply -f $(VPA_DEPLOY_URL)/vpa-v1-crd-gen.yaml'
 
 deploy-vpa:
-	kubectl apply -f $(VPA_DEPLOY_URL)/vpa-rbac.yaml
-	kubectl apply -f $(VPA_DEPLOY_URL)/recommender-deployment.yaml
-	kubectl apply -f $(VPA_DEPLOY_URL)/updater-deployment.yaml
-	kubectl apply -f runners/base/manifests/vpa-rbac.yaml
+	@bash -c 'source $(DEFAULTS) && profile=$${DEFAULT_MINIKUBE_PROFILE:-prod} && \
+	  kubectl --context "$$profile" apply -f $(VPA_DEPLOY_URL)/vpa-rbac.yaml && \
+	  kubectl --context "$$profile" apply -f $(VPA_DEPLOY_URL)/recommender-deployment.yaml && \
+	  kubectl --context "$$profile" apply -f $(VPA_DEPLOY_URL)/updater-deployment.yaml && \
+	  kubectl --context "$$profile" apply -f runners/base/manifests/vpa-rbac.yaml'
 
 deploy-infra: ensure-cluster deploy-monitoring deploy-vpa-crds deploy-vpa
 
 get-vpa-recommendations:
-	kubectl get vpa -A
+	@bash -c 'source $(DEFAULTS) && profile=$${DEFAULT_MINIKUBE_PROFILE:-prod} && kubectl --context "$$profile" get vpa -A'
 
 cleanup-qtile-tools:
-	./scripts/arc/cleanup-qtile-tools.sh
+	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./scripts/arc/cleanup-qtile-tools.sh'
 
 test-images:
 	chmod +x tests/images/test_images.sh
@@ -98,11 +102,17 @@ test-manifests:
 	./tests/manifests/lint.sh
 	./tests/manifests/lint_test.sh
 
+test-audit:
+	chmod +x tests/audit/test_findings.sh tests/workflows/test_cleanup_images.sh tests/minikube/test_label_runner_nodes.sh
+	./tests/audit/test_findings.sh
+	./tests/workflows/test_cleanup_images.sh
+	./tests/minikube/test_label_runner_nodes.sh
+
 test-cluster:
 	chmod +x tests/cluster/verify_health.sh
-	./tests/cluster/verify_health.sh
+	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./tests/cluster/verify_health.sh'
 
-test-all: test-manifests test-images
+test-all: test-manifests test-audit test-images
 
 pre-commit:
 	pre-commit run --all-files
@@ -111,8 +121,8 @@ deploy-base: deploy-infra
 	./scripts/minikube/deploy.sh runners/base/defaults.sh
 
 deploy-qtile: deploy-infra
+	@DEFAULT_MINIKUBE_PROFILE=$$(bash -c 'source $(DEFAULTS); echo $${DEFAULT_MINIKUBE_PROFILE:-prod}') ./scripts/arc/ensure-qtile-tools.sh
 	./scripts/minikube/deploy.sh runners/qtile/defaults.sh
-	./scripts/arc/setup-qtile-tools.sh
 
 undeploy-base:
 	./scripts/minikube/undeploy.sh runners/base/defaults.sh
@@ -121,7 +131,7 @@ undeploy-qtile:
 	./scripts/minikube/undeploy.sh runners/qtile/defaults.sh
 
 cleanup-base:
-	./scripts/minikube/cleanup-ns.sh base-runners
+	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./scripts/minikube/cleanup-ns.sh base-runners'
 
 cleanup-qtile:
-	./scripts/minikube/cleanup-ns.sh qtile-runners
+	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./scripts/minikube/cleanup-ns.sh qtile-runners'

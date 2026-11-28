@@ -6,7 +6,7 @@ ARC (Actions Runner Controller) configuration repo: custom GitHub Actions runner
 
 ### Image Inheritance
 
-`images/base/Dockerfile` builds `ghcr.io/ervinpopescu/arc-custom-runner:ubuntu-26.04` from Microsoft's dotnet runtime-deps. `images/qtile/Dockerfile` extends it via `ARG BASE_IMAGE`. The build script (`scripts/images/build_n_push.sh`) tags the base image as `arc-base:local` so the qtile image can inherit from it during local builds. Dependencies are listed in `images/{base,qtile}/deps` files (one package per line).
+`images/base/Dockerfile` builds `ghcr.io/ervinpopescu/arc-custom-runner:ubuntu-26.04` from Microsoft's dotnet runtime-deps. `images/qtile/Dockerfile` extends the pinned upstream Fedora `qtile-ci-base` image via `ARG QTILE_CI_BASE`. The build script (`scripts/images/build_n_push.sh`) fetches that upstream Dockerfile at a reviewed commit before building the runner. Dependencies are listed in `images/{base,qtile}/deps` files (one package per line).
 
 ### Runner Sets (Parameterized Deployment)
 
@@ -20,7 +20,7 @@ Each runner set lives under `runners/{name}/` with:
 
 ### Tool Cache Persistence
 
-A 50Gi ReadWriteMany PVC (`tool-cache-runnerset`) is mounted at `/opt/hostedtoolcache` across runner pods. Tools (Rust, uv) are pre-installed via a debug pod (`scripts/arc/setup-qtile-tools.sh`). The runner user is UID 1001, GID 123 — manifests use `fsGroup: 123` to maintain volume permissions.
+A 50Gi ReadWriteMany PVC (`tool-cache-runnerset`) stores prepared tools for the debug maintenance pod (`scripts/arc/setup-qtile-tools.sh`). Runner pods mount it read-only at `/opt/shared-toolcache`; an init container copies only Rust toolchains/metadata and cargo/bin/uv binaries into a per-pod writable `/opt/hostedtoolcache`. Rust and uv homes, locks, registries, downloads, and build caches remain private to each pod, so job mutations cannot modify shared binaries. The copy costs startup time and per-pod disk for installed toolchains, but never copies the whole cache or creates source hardlinks. The runner user is UID 1001, GID 123 — manifests initialize private files with those ownership/permissions. Clear or update the PVC only after undeploying the qtile scale set; setup, deployment, and cleanup coordinate through the `arc-tool-maintenance-lock` ConfigMap.
 
 ### VPA Shadow Deployment
 
@@ -57,9 +57,10 @@ make deploy-infra    # Deploy Prometheus + VPA
 
 ```bash
 make test-manifests  # Lint Helm charts and verify template substitution
+make test-audit      # Exercise deployment and cleanup workflow regressions
 make test-images     # Verify binaries and permissions in built images
 make test-cluster    # Verify live cluster health and PVC access
-make test-all        # Run test-manifests + test-images
+make test-all        # Run test-manifests + test-audit + test-images
 ```
 
 ### Maintenance & Cleanup
