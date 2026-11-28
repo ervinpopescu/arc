@@ -54,10 +54,14 @@ run_lint "Base Runner" "runners/base/values.runner-set.yaml"
 # Check Qtile Runner
 run_lint "Qtile Runner" "runners/qtile/values.runner-set.yaml"
 
+# Check Laura Web Runner
+run_lint "Laura Web Runner" "runners/laura-web/values.runner-set.yaml"
+
 # Template check
 echo " Verifying template substitution..."
 helm template base "$CHART_PATH" --values runners/base/values.runner-set.yaml > /dev/null
 helm template qtile "$CHART_PATH" --values runners/qtile/values.runner-set.yaml > /dev/null
+helm template laura-web "$CHART_PATH" --values runners/laura-web/values.runner-set.yaml > /dev/null
 
 echo " Verifying VPA infrastructure deployment..."
 VPA_DEPLOY_OUTPUT=$(make --no-print-directory -n deploy-vpa)
