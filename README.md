@@ -142,6 +142,18 @@ make get-vpa-recommendations
 kubectl --namespace monitoring port-forward svc/prometheus 9090:9090
 ```
 
+## Node network self-heal / runbook
+
+If a node loses its IPv4 default route, Calico cannot reach the Kubernetes API service IP. `calico-node` may crash-loop and new pods can remain in `ContainerCreating` with `FailedCreatePodSandBox` events. The node-heal timer checks nodes every two minutes, restarts guest `systemd-networkd` when the default route is missing, and restarts an unready Calico pod after a successful route repair. Workload pods are never deleted; sandbox failures older than 15 minutes are reported as warnings without failing the check.
+
+Install or remove the user timer with `make install-heal` / `make uninstall-heal` (both prompt for confirmation). For manual recovery of the known qtile incident:
+
+```bash
+minikube ssh -p prod -n prod-m02 -- sudo systemctl restart systemd-networkd
+```
+
+The root trigger for the guest networkd failure has not been determined. The existing `minikube.service` is not modified; do not restart it just to run node healing, since its stop action stops the production cluster.
+
 ## Related Repositories
 
 - **[dots](https://github.com/ervinpopescu/dots)**: Host machine and user dotfiles configuration — provides user-level `minikube.service` and `port-fwd-prometheus.service` that integrate with this setup.

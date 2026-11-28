@@ -1,12 +1,14 @@
 # Configs for ARC
 # shellcheck disable=SC1073,SC1065,SC1064,SC1072
 
+REPO_ROOT := $(shell cd -- "$$(dirname -- "$(MAKEFILE_LIST)")" && pwd -P)
+
 ifneq (,$(wildcard ./.env))
 	include .env
 	export
 endif
 
-.PHONY: help build push ensure-cluster harden-ssh deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-all test-audit pre-commit
+.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-audit test-minikube-heal test-all pre-commit
 
 help:
 	@echo "Usage: make [target]"
@@ -16,6 +18,8 @@ help:
 	@echo "  push                      Push custom runner images to GHCR"
 	@echo "  ensure-cluster            Start minikube cluster if not running (uses DEFAULTS=<path>)"
 	@echo "  harden-ssh                Disable OpenSSH PerSourcePenalties on minikube nodes"
+	@echo "  install-heal              Install and enable the Minikube node-heal timer"
+	@echo "  uninstall-heal            Disable and remove the Minikube node-heal timer"
 	@echo "  deploy-base               Deploy base runner scale set"
 	@echo "  deploy-qtile              Deploy qtile runner scale set"
 	@echo "  deploy-monitoring         Deploy lightweight Prometheus and metrics-server"
@@ -66,6 +70,25 @@ harden-ssh:
 	@bash -c 'source $(DEFAULTS) && \
 	  DEFAULT_MINIKUBE_PROFILE="$${DEFAULT_MINIKUBE_PROFILE:-prod}" ./scripts/minikube/harden-ssh.sh'
 
+install-heal:
+	@set -e; \
+	  read -r -p "Install and enable the Minikube node-heal timer for this user? [y/N] " answer; \
+	  [[ "$$answer" == [yY] || "$$answer" == [yY][eE][sS] ]] || { echo "Cancelled."; exit 1; }; \
+	  service_dir="$$HOME/.config/systemd/user"; \
+	  mkdir -p "$$service_dir"; \
+	  repo_root="$$(printf '%s' "$(REPO_ROOT)" | sed -e 's/[&|\\\\]/\\\\&/g' -e 's/"/\\\\"/g' -e 's/%/%%/g')"; \
+	  sed "s|@REPO_ROOT@|$$repo_root|g" "$(REPO_ROOT)/scripts/minikube/systemd/minikube-heal.service" > "$$service_dir/minikube-heal.service"; \
+	  install -m 0644 "$(REPO_ROOT)/scripts/minikube/systemd/minikube-heal.timer" "$$service_dir/minikube-heal.timer"; \
+	  systemctl --user daemon-reload; \
+	  systemctl --user enable --now minikube-heal.timer
+
+uninstall-heal:
+	@read -r -p "Disable and remove the Minikube node-heal timer for this user? [y/N] " answer; \
+	  [[ "$$answer" == [yY] || "$$answer" == [yY][eE][sS] ]] || { echo "Cancelled."; exit 1; }; \
+	  systemctl --user disable --now minikube-heal.timer 2>/dev/null || true; \
+	  rm -f "$$HOME/.config/systemd/user/minikube-heal.service" "$$HOME/.config/systemd/user/minikube-heal.timer"; \
+	  systemctl --user daemon-reload
+
 deploy-monitoring:
 	@bash -c 'source $(DEFAULTS) && profile=$${DEFAULT_MINIKUBE_PROFILE:-prod} && \
 	  kubectl --context "$$profile" apply -f runners/base/manifests/prometheus-lite.yaml && \
@@ -112,7 +135,10 @@ test-cluster:
 	chmod +x tests/cluster/verify_health.sh
 	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./tests/cluster/verify_health.sh'
 
-test-all: test-manifests test-audit test-images
+test-minikube-heal:
+	bash tests/minikube/test_heal_nodes.sh
+
+test-all: test-manifests test-audit test-images test-minikube-heal
 
 pre-commit:
 	pre-commit run --all-files
