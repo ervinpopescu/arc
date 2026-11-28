@@ -1,0 +1,10 @@
+[Unit]
+Description=Heal Minikube node networking
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=oneshot
+# Full two-node healing can take several minutes; leave headroom for bounded retries.
+TimeoutStartSec=10min
+# @REPO_ROOT@ is replaced by `make install-heal` for this checkout.
+ExecStart=/bin/bash "@REPO_ROOT@/scripts/minikube/heal-nodes.sh"

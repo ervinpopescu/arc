@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Minikube node networking every two minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+Unit=minikube-heal.service
+
+[Install]
+WantedBy=timers.target
