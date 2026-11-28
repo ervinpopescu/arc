@@ -17,10 +17,17 @@ MINIKUBE_COMMAND_TIMEOUT="${MINIKUBE_COMMAND_TIMEOUT:-30s}"
 KUBECTL_COMMAND_TIMEOUT="${KUBECTL_COMMAND_TIMEOUT:-30s}"
 NETWORK_VERIFY_TIMEOUT_SECONDS="${NETWORK_VERIFY_TIMEOUT_SECONDS:-60}"
 status_output=""
-if status_output=$(timeout "$MINIKUBE_COMMAND_TIMEOUT" minikube status -p "$PROFILE" 2>/dev/null); then
-  :
-else
-  status_result=$?
+status_result=0
+for attempt in {1..3}; do
+  if status_output=$(timeout "$MINIKUBE_COMMAND_TIMEOUT" minikube status -p "$PROFILE" 2>/dev/null); then
+    status_result=0
+    break
+  else
+    status_result=$?
+  fi
+  (( attempt == 3 )) || sleep 1
+done
+if (( status_result != 0 )); then
   echo "Could not determine Minikube profile '$PROFILE' status (exit $status_result); skipping node healing."
   exit 0
 fi
