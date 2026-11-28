@@ -28,6 +28,12 @@ release_runner_lock() {
 
 # --- Unbound DNS setup ---
 setup_unbound() {
+  if [[ "${DEFAULT_SKIP_UNBOUND_SETUP:-false}" == "true" ]]; then
+    echo "Skipping unbound DNS setup (DEFAULT_SKIP_UNBOUND_SETUP=true)."
+    echo
+    return
+  fi
+
   local conf_src
   conf_src="$(dirname "$0")/configs/unbound.conf"
   local conf_dst="/etc/unbound/unbound.conf.d/minikube.conf"
@@ -169,7 +175,7 @@ fi
 [ -z "$DEFAULT_RUNNERS_NAMESPACE" ] && export DEFAULT_RUNNERS_NAMESPACE="arc-runners"
 [ -z "$DEFAULT_SECRET_NAME" ] && export DEFAULT_SECRET_NAME="pre-defined-secret"
 [ -z "$DEFAULT_OVERRIDES_PATH" ] && export DEFAULT_OVERRIDES_PATH="./runners/base/values.runner-set.yaml"
-readonly ARC_CHART_VERSION="0.13.1"
+readonly ARC_CHART_VERSION="0.14.2"
 
 # Prompt with default support (skips if variable is already set)
 prompt() {
@@ -251,7 +257,7 @@ configure_coredns() {
   # Derive the host gateway IP from the minikube profile's network
   local profile="$KUBE_CONTEXT"
   local gateway
-  gateway=$(minikube ssh -p "$profile" -- ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')
+  gateway=$(minikube ssh -p "$profile" -- ip route show default 2>/dev/null | awk '/default/ {print $3; exit}' || true)
   if [[ -z "$gateway" ]]; then
     echo "   Could not determine minikube gateway IP. Skipping CoreDNS config."
     echo
