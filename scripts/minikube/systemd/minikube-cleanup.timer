@@ -1,0 +1,12 @@
+[Unit]
+Description=Clean up Minikube node disk every thirty minutes
+
+[Timer]
+OnCalendar=*:0/30
+RandomizedDelaySec=2min
+# Run a missed slot (for example after suspend) on next start.
+Persistent=true
+Unit=minikube-cleanup.service
+
+[Install]
+WantedBy=timers.target
