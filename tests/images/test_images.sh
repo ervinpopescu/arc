@@ -32,7 +32,7 @@ test_image() {
 test_qtile_specifics() {
     echo " Testing Qtile specific image features..."
     docker run --rm "$QTILE_IMAGE" gcc --version >/dev/null
-    docker run --rm "$QTILE_IMAGE" python3.12 --version >/dev/null
+    docker run --rm "$QTILE_IMAGE" python3.13 --version >/dev/null
     docker run --rm "$QTILE_IMAGE" uv --version >/dev/null
     docker run --rm "$QTILE_IMAGE" pkg-config --modversion wlroots-0.20 >/dev/null
     # libqtile's CFFI build.py reads $QTILE_WLROOTS_PATH/wlr/config.h
