@@ -13,6 +13,11 @@
 
 set -eo pipefail
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/load-config.sh"
+load_project_config "$SCRIPT_DIR/../.."
+
 PROFILE="${DEFAULT_MINIKUBE_PROFILE:-prod}"
 
 if ! minikube status -p "$PROFILE" >/dev/null 2>&1; then

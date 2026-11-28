@@ -6,15 +6,25 @@ if [[ "$1" == "" ]]; then
   exit 1
 fi
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/load-config.sh"
+load_project_config "$SCRIPT_DIR/../.."
 # shellcheck source=/dev/null
 source "$1"
 
-# Load local .env if it exists in the project root
-if [[ -f ".env" ]]; then
-  echo " Loading environment variables from .env..."
-  # shellcheck disable=SC2046
-  export $(grep -v '^#' .env | xargs)
-fi
+KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+RUNNER_LOCK_NAME="arc-tool-maintenance-lock"
+runner_lock_acquired=false
+
+release_runner_lock() {
+  local status=$?
+  if [[ "$runner_lock_acquired" == true ]]; then
+    kubectl --context "$KUBE_CONTEXT" -n "$RUNNER_NAMESPACE" \
+      delete configmap "$RUNNER_LOCK_NAME" --ignore-not-found >/dev/null 2>&1 || true
+  fi
+  return "$status"
+}
 
 # --- Unbound DNS setup ---
 setup_unbound() {
@@ -74,7 +84,7 @@ setup_unbound() {
 # step fails with "ssh: handshake failed: connection reset by peer".  We
 # instead require the cluster to already be up and bail out otherwise.
 require_cluster_reachable() {
-  local profile="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+  local profile="$KUBE_CONTEXT"
   if ! kubectl --context "$profile" version --request-timeout=5s >/dev/null 2>&1; then
     echo "ERROR: cluster '$profile' is not reachable."
     echo "       Run 'make ensure-cluster' first (or 'make deploy-base' which depends on it)."
@@ -87,7 +97,7 @@ require_cluster_reachable() {
 # --- Multi-node setup ---
 ensure_nodes() {
   local desired="${MIN_NODES:-1}"
-  local profile="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+  local profile="$KUBE_CONTEXT"
   local cni="${MINIKUBE_CNI:-}"
 
   if [[ "$desired" -le 1 ]]; then
@@ -103,7 +113,7 @@ ensure_nodes() {
   echo "Ensuring minikube has $desired node(s) (profile: $profile, CNI: $cni)..."
 
   # Verify the running cluster was started with a compatible CNI by checking for the CNI daemonset.
-  if ! kubectl get daemonset -n kube-system 2>/dev/null | grep -qi "$cni"; then
+  if ! kubectl --context "$KUBE_CONTEXT" get daemonset -n kube-system 2>/dev/null | grep -qi "$cni"; then
     echo "WARNING: CNI daemonset for '$cni' not found in kube-system."
     echo "         If this cluster was started without --cni=$cni, cross-node networking may fail."
     echo "         To fix: minikube delete -p $profile && minikube start -p $profile --cni=$cni"
@@ -128,7 +138,7 @@ require_cluster_reachable
 ensure_nodes
 # Ensure the worker selector used by the Qtile runner set matches actual
 # non-control-plane nodes before any runner scale set is installed.
-./scripts/minikube/label-runner-nodes.sh "${DEFAULT_MINIKUBE_PROFILE:-prod}"
+./scripts/minikube/label-runner-nodes.sh "$KUBE_CONTEXT"
 
 # --- Helm registry auth ---
 if [[ -n "$GITHUB_TOKEN" ]]; then
@@ -159,7 +169,7 @@ fi
 [ -z "$DEFAULT_RUNNERS_NAMESPACE" ] && export DEFAULT_RUNNERS_NAMESPACE="arc-runners"
 [ -z "$DEFAULT_SECRET_NAME" ] && export DEFAULT_SECRET_NAME="pre-defined-secret"
 [ -z "$DEFAULT_OVERRIDES_PATH" ] && export DEFAULT_OVERRIDES_PATH="./runners/base/values.runner-set.yaml"
-[ -z "$TOOLCACHE_PVC_YAML" ] && export TOOLCACHE_PVC_YAML="./runners/base/tool-cache-pvc.yaml"
+readonly ARC_CHART_VERSION="0.13.1"
 
 # Prompt with default support (skips if variable is already set)
 prompt() {
@@ -178,7 +188,7 @@ helm_install() {
 
   echo "Checking release: $name in namespace: $ns"
 
-  if helm status "$name" -n "$ns" >/dev/null 2>&1; then
+  if helm --kube-context "$KUBE_CONTEXT" status "$name" -n "$ns" >/dev/null 2>&1; then
     if [[ "$FORCE_UPGRADE" == "true" ]]; then
       echo "  Forcing upgrade as requested..."
     else
@@ -186,8 +196,9 @@ helm_install() {
       echo "  Checking for changes..."
       local diff_status
       # shellcheck disable=SC2086
-      if helm diff upgrade "$name" "$chart" \
+      if helm --kube-context "$KUBE_CONTEXT" diff upgrade "$name" "$chart" \
         --namespace "$ns" \
+        --version "$ARC_CHART_VERSION" \
         ${values:+--values "$values"} \
         $extra_args \
         --detailed-exitcode >/dev/null 2>&1; then
@@ -221,9 +232,10 @@ helm_install() {
   fi
 
   # shellcheck disable=SC2086
-  helm upgrade --install "$name" \
+  helm --kube-context "$KUBE_CONTEXT" upgrade --install "$name" \
     --namespace "$ns" \
     --create-namespace \
+    --version "$ARC_CHART_VERSION" \
     ${values:+--values "$values"} \
     "$chart" \
     --wait \
@@ -237,7 +249,7 @@ configure_coredns() {
   echo "Configuring CoreDNS..."
 
   # Derive the host gateway IP from the minikube profile's network
-  local profile="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+  local profile="$KUBE_CONTEXT"
   local gateway
   gateway=$(minikube ssh -p "$profile" -- ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')
   if [[ -z "$gateway" ]]; then
@@ -247,7 +259,7 @@ configure_coredns() {
   fi
 
   local current
-  current=$(kubectl get configmap coredns -n kube-system -o jsonpath='{.data.Corefile}')
+  current=$(kubectl --context "$KUBE_CONTEXT" get configmap coredns -n kube-system -o jsonpath='{.data.Corefile}')
 
   local needs_update=false
   echo "$current" | grep -q "prefetch 10" || needs_update=true
@@ -259,7 +271,7 @@ configure_coredns() {
   fi
 
   echo "   Applying CoreDNS changes (gateway: $gateway)..."
-  kubectl get configmap coredns -n kube-system -o json \
+  kubectl --context "$KUBE_CONTEXT" get configmap coredns -n kube-system -o json \
     | python3 -c "
 import json, sys, re
 cm = json.load(sys.stdin)
@@ -281,10 +293,10 @@ cf = re.sub(
 )
 cm['data']['Corefile'] = cf
 print(json.dumps(cm))
-" "$gateway" | kubectl apply -f -
+" "$gateway" | kubectl --context "$KUBE_CONTEXT" apply -f -
 
-  kubectl rollout restart deployment/coredns -n kube-system
-  kubectl rollout status deployment/coredns -n kube-system --timeout=60s
+  kubectl --context "$KUBE_CONTEXT" rollout restart deployment/coredns -n kube-system
+  kubectl --context "$KUBE_CONTEXT" rollout status deployment/coredns -n kube-system --timeout=60s
   echo
 }
 
@@ -303,13 +315,24 @@ helm_install "$INSTALLATION_NAME" "$NAMESPACE" \
 RUNNER_INSTALLATION_NAME=$(prompt "Helm release name for runner chart" "$DEFAULT_RUNNERSET_INSTALLATION_NAME" "RUNNER_INSTALLATION_NAME")
 RUNNER_NAMESPACE=$(prompt "Runners namespace" "$DEFAULT_RUNNERS_NAMESPACE" "RUNNER_NAMESPACE")
 
-kubectl get ns "$RUNNER_NAMESPACE" >/dev/null 2>&1 || kubectl create ns "$RUNNER_NAMESPACE"
+kubectl --context "$KUBE_CONTEXT" get ns "$RUNNER_NAMESPACE" >/dev/null 2>&1 || kubectl --context "$KUBE_CONTEXT" create ns "$RUNNER_NAMESPACE"
+if kubectl --context "$KUBE_CONTEXT" -n "$RUNNER_NAMESPACE" create configmap "$RUNNER_LOCK_NAME" \
+  --from-literal=operation=runner-deploy >/dev/null 2>&1; then
+  runner_lock_acquired=true
+  trap release_runner_lock EXIT
+else
+  echo "ERROR: another deployment or maintenance operation holds the tool lock in '$RUNNER_NAMESPACE'." >&2
+  exit 1
+fi
 
 # The runner values mount this PVC, so it must exist in the runner namespace before
-# the scale set creates any runner pods.
-echo "Applying tool-cache PVC..."
-kubectl apply -f "$TOOLCACHE_PVC_YAML"
-echo
+# the scale set creates any runner pods. Runner sets without a tool cache do not
+# require a PVC (for example, job-applier).
+if [[ -n "${TOOLCACHE_PVC_YAML:-}" ]]; then
+  echo "Applying tool-cache PVC..."
+  kubectl --context "$KUBE_CONTEXT" apply -f "$TOOLCACHE_PVC_YAML"
+  echo
+fi
 
 # --- GitHub PAT secret ---
 if [[ -z "$GITHUB_TOKEN" ]]; then
@@ -318,7 +341,7 @@ if [[ -z "$GITHUB_TOKEN" ]]; then
 fi
 SECRET_NAME=$(prompt "Kubernetes secret name" "$DEFAULT_SECRET_NAME" "SECRET_NAME")
 
-kubectl apply -f - <<EOF
+kubectl --context "$KUBE_CONTEXT" apply -f - <<EOF
 apiVersion: v1
 kind: Secret
 metadata:
@@ -335,12 +358,13 @@ OVERRIDES_PATH=$(prompt "Overrides path" "$DEFAULT_OVERRIDES_PATH" "OVERRIDES_PA
 
 helm_install "$RUNNER_INSTALLATION_NAME" "$RUNNER_NAMESPACE" \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
-  "$OVERRIDES_PATH"
+  "$OVERRIDES_PATH" \
+  "--set githubConfigSecret=$SECRET_NAME"
 
 # --- Dynamic VPA Deployment (Shadow Deployment Workaround) ---
 echo " Deploying VPA Shadow Deployment for $RUNNER_INSTALLATION_NAME..."
 
-kubectl apply -f - <<EOF
+kubectl --context "$KUBE_CONTEXT" apply -f - <<EOF
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -367,7 +391,7 @@ EOF
 
 echo " Deploying VPA targeting Shadow Deployment..."
 export RUNNER_INSTALLATION_NAME RUNNER_NAMESPACE
-envsubst < "./runners/base/manifests/vpa-runners.yaml" | kubectl apply -f -
+envsubst < "./runners/base/manifests/vpa-runners.yaml" | kubectl --context "$KUBE_CONTEXT" apply -f -
 
 # # --- Prometheus stack ---
 # # We use a temporary file for the prometheus values since it was just a --set flag before

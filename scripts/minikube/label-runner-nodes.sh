@@ -1,7 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-PROFILE="${1:-prod}"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/load-config.sh"
+load_project_config "$SCRIPT_DIR/../.."
+
+PROFILE="${1:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"
 
 if ! kubectl --context "$PROFILE" get nodes >/dev/null 2>&1; then
   echo "ERROR: cluster '$PROFILE' is not reachable." >&2

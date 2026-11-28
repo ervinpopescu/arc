@@ -1,6 +1,14 @@
 #!/bin/bash
 set -eo pipefail
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../../scripts/lib/load-config.sh"
+load_project_config "$SCRIPT_DIR/../.."
+
+KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+kubectl() { command kubectl --context "$KUBE_CONTEXT" "$@"; }
+
 echo " Verifying cluster health..."
 
 # Check ARC Controller

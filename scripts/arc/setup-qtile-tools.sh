@@ -1,16 +1,81 @@
 #!/bin/bash
 set -eo pipefail
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/load-config.sh"
+load_project_config "$SCRIPT_DIR/../.."
+
 NAMESPACE="qtile-runners"
 POD_NAME="debug"
-PVC_YAML="./runners/qtile/manifests/tool-cache-pvc.yaml"
-DEBUG_YAML="./runners/qtile/manifests/debug.yaml"
+PVC_YAML="$SCRIPT_DIR/../../runners/qtile/manifests/tool-cache-pvc.yaml"
+DEBUG_YAML="$SCRIPT_DIR/../../runners/qtile/manifests/debug.yaml"
+KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+LOCK_NAME="arc-tool-maintenance-lock"
+lock_acquired=false
+kubectl() { command kubectl --context "$KUBE_CONTEXT" "$@"; }
+
+release_lock() {
+  local status=$?
+  if [[ "$lock_acquired" == true ]]; then
+    kubectl -n "$NAMESPACE" delete configmap "$LOCK_NAME" --ignore-not-found >/dev/null 2>&1 || true
+  fi
+  return "$status"
+}
+
+acquire_lock() {
+  if kubectl -n "$NAMESPACE" create configmap "$LOCK_NAME" \
+    --from-literal=operation=tool-maintenance >/dev/null 2>&1; then
+    lock_acquired=true
+    trap release_lock EXIT
+  else
+    echo "ERROR: another deployment or maintenance operation holds the tool lock in '$NAMESPACE'." >&2
+    exit 1
+  fi
+}
 
 echo "  Setting up Qtile tools..."
 
 # 0. Ensure Namespace exists
 echo " Ensuring namespace $NAMESPACE exists..."
-kubectl get ns "$NAMESPACE" >/dev/null 2>&1 || kubectl create ns "$NAMESPACE"
+namespace_state=$(kubectl get ns "$NAMESPACE" -o name --ignore-not-found 2>&1) || {
+  echo "ERROR: cannot verify namespace '$NAMESPACE'; refusing tool maintenance." >&2
+  echo "$namespace_state" >&2
+  exit 1
+}
+[[ -n "$namespace_state" ]] || kubectl create ns "$NAMESPACE"
+acquire_lock
+
+# Never mutate shared tool state while a runner can accept work. Remove the
+# runner release first, then rerun this maintenance command.
+scale_sets=""
+scale_set_status=0
+scale_sets=$(kubectl -n "$NAMESPACE" get autoscalingrunnerset -o name --ignore-not-found 2>&1) || scale_set_status=$?
+if [[ "$scale_set_status" -ne 0 ]]; then
+  lower_scale_sets=${scale_sets,,}
+  case "$lower_scale_sets" in
+    *"notfound"*|*"not found"*|*"doesn't have a resource type"*|*"no matches for kind"*) scale_sets="" ;;
+    *)
+      echo "ERROR: cannot verify qtile runner scale sets; refusing tool maintenance." >&2
+      echo "$scale_sets" >&2
+      exit "$scale_set_status"
+      ;;
+  esac
+fi
+if [[ -n "$scale_sets" ]]; then
+  echo "ERROR: qtile runner scale set is still installed; undeploy it before preparing shared tools." >&2
+  exit 1
+fi
+if ! active_pods=$(kubectl -n "$NAMESPACE" get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null); then
+  echo "ERROR: cannot verify runner pods; refusing tool maintenance." >&2
+  exit 1
+fi
+while IFS= read -r pod; do
+  if [[ -n "$pod" && "$pod" != "$POD_NAME" ]]; then
+    echo "ERROR: runner pod '$pod' is present; undeploy the qtile runner set before preparing shared tools." >&2
+    exit 1
+  fi
+done <<< "$active_pods"
 
 # 1. Apply PVC
 echo " Applying tool-cache PVC..."

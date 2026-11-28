@@ -7,6 +7,16 @@ on:
     paths:
       - 'images/**'
       - '.github/workflows/build-images.yaml'
+      - '.github/workflows/cleanup-images.yaml'
+      - 'runners/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'Makefile'
+  pull_request:
+    paths:
+      - 'images/**'
+      - '.github/workflows/build-images.yaml'
+      - '.github/workflows/cleanup-images.yaml'
       - 'runners/**'
       - 'scripts/**'
       - 'tests/**'
@@ -23,11 +33,16 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME_PREFIX: ${{ github.repository_owner }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/arc-custom-runner
+  QTILE_BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/qtile-ci-base
+  QTILE_RUNNER_IMAGE: ghcr.io/${{ github.repository_owner }}/qtile-custom-runner
 
 jobs:
   lint:
     name: Lint Manifests and Scripts
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -39,6 +54,9 @@ jobs:
 
       - name: Lint manifests
         run: make test-manifests
+
+      - name: Run audit regressions
+        run: make test-audit
 
   build-and-test:
     name: Build and Test Images
@@ -61,6 +79,7 @@ jobs:
           driver: docker
 
       - name: Log in to the Container registry
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -74,7 +93,7 @@ jobs:
         id: meta-base
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/arc-custom-runner
+          images: ${{ env.BASE_IMAGE }}
           tags: |
             type=raw,value=ubuntu-26.04
             type=sha,format=short
@@ -86,25 +105,27 @@ jobs:
           load: true
           tags: ${{ steps.meta-base.outputs.tags }}
           labels: ${{ steps.meta-base.outputs.labels }}
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/arc-custom-runner:ubuntu-26.04
+          cache-from: type=registry,ref=${{ env.BASE_IMAGE }}:ubuntu-26.04
           provenance: false
 
-      # --- qtile CI Base Image (Fedora + Wayland stack from upstream Dockerfile) ---
+      # --- qtile CI Base Image (Fedora + Wayland stack from upstream
+      # Dockerfile) ---
       - name: Extract metadata (qtile CI base)
         id: meta-qtile-base
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-ci-base
+          images: ${{ env.QTILE_BASE_IMAGE }}
           tags: |
             type=raw,value=latest
             type=sha,format=short
 
       - name: Fetch upstream qtile Dockerfile
         run: |
-          SHA=$(grep 'QTILE_DOCKERFILE_SHA=' scripts/images/build_n_push.sh | head -1 | cut -d'"' -f2)
+          SHA=$(grep 'QTILE_DOCKERFILE_SHA=' \
+            scripts/images/build_n_push.sh | head -1 | cut -d'"' -f2)
           mkdir -p /tmp/qtile-ci-base
-          curl -fsSL "https://raw.githubusercontent.com/qtile/qtile/${SHA}/Dockerfile" \
-            -o /tmp/qtile-ci-base/Dockerfile
+          url="https://raw.githubusercontent.com/qtile/qtile/${SHA}/Dockerfile"
+          curl -fsSL "$url" -o /tmp/qtile-ci-base/Dockerfile
 
       - name: Build and Load (qtile CI base)
         uses: docker/build-push-action@v7
@@ -113,15 +134,16 @@ jobs:
           load: true
           tags: ${{ steps.meta-qtile-base.outputs.tags }}
           labels: ${{ steps.meta-qtile-base.outputs.labels }}
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-ci-base:latest
+          cache-from: type=registry,ref=${{ env.QTILE_BASE_IMAGE }}:latest
           provenance: false
 
-      # --- qtile ARC Runner Image (runner machinery on top of qtile-ci-base) ---
+      # --- qtile ARC Runner Image (runner machinery on top of
+      # qtile-ci-base) ---
       - name: Extract metadata (Qtile runner)
         id: meta-qtile
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-custom-runner
+          images: ${{ env.QTILE_RUNNER_IMAGE }}
           tags: |
             type=raw,value=fedora-44
             type=sha,format=short
@@ -134,13 +156,29 @@ jobs:
           tags: ${{ steps.meta-qtile.outputs.tags }}
           labels: ${{ steps.meta-qtile.outputs.labels }}
           build-args: |
-            QTILE_CI_BASE=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-ci-base:latest
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-custom-runner:fedora-44
+            QTILE_CI_BASE=${{ env.QTILE_BASE_IMAGE }}:latest
+          cache-from: type=registry,ref=${{ env.QTILE_RUNNER_IMAGE }}:fedora-44
           provenance: false
 
       # --- Validation ---
       - name: Test images
         run: make test-images
+
+      # Transfer the exact tested Docker image bytes to the publish job.
+      - name: Export tested images
+        run: |
+          docker image ls --format '{{.Repository}}:{{.Tag}}' \
+            | grep '^${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/' \
+            | sort -u > image-list.txt
+          docker save --output runner-images.tar $(cat image-list.txt)
+      - name: Upload tested images
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-runner-images
+          path: |
+            runner-images.tar
+            image-list.txt
+          if-no-files-found: error
 
 
   publish:
@@ -152,13 +190,10 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      - name: Download tested images
+        uses: actions/download-artifact@v4
         with:
-          driver: docker
+          name: tested-runner-images
 
       - name: Log in to the Container registry
         uses: docker/login-action@v4
@@ -167,72 +202,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata (Base)
-        id: meta-base
-        uses: docker/metadata-action@v6
-        with:
-          images: >-
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/arc-custom-runner
-          tags: |
-            type=raw,value=ubuntu-26.04
-            type=sha,format=short
-
-      - name: Build and Push Base image
-        uses: docker/build-push-action@v7
-        with:
-          context: ./images/base
-          push: true
-          tags: ${{ steps.meta-base.outputs.tags }}
-          labels: ${{ steps.meta-base.outputs.labels }}
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/arc-custom-runner:ubuntu-26.04
-          cache-to: type=inline
-          provenance: false
-
-      - name: Extract metadata (qtile CI base)
-        id: meta-qtile-base
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-ci-base
-          tags: |
-            type=raw,value=latest
-            type=sha,format=short
-
-      - name: Fetch upstream qtile Dockerfile
+      - name: Load and publish tested images
         run: |
-          SHA=$(grep 'QTILE_DOCKERFILE_SHA=' scripts/images/build_n_push.sh | head -1 | cut -d'"' -f2)
-          mkdir -p /tmp/qtile-ci-base
-          curl -fsSL "https://raw.githubusercontent.com/qtile/qtile/${SHA}/Dockerfile" \
-            -o /tmp/qtile-ci-base/Dockerfile
-
-      - name: Build and Push qtile CI base image
-        uses: docker/build-push-action@v7
-        with:
-          context: /tmp/qtile-ci-base
-          push: true
-          tags: ${{ steps.meta-qtile-base.outputs.tags }}
-          labels: ${{ steps.meta-qtile-base.outputs.labels }}
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-ci-base:latest
-          cache-to: type=inline
-          provenance: false
-
-      - name: Extract metadata (Qtile runner)
-        id: meta-qtile
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-custom-runner
-          tags: |
-            type=raw,value=fedora-44
-            type=sha,format=short
-
-      - name: Build and Push Qtile runner image
-        uses: docker/build-push-action@v7
-        with:
-          context: ./images/qtile
-          push: true
-          tags: ${{ steps.meta-qtile.outputs.tags }}
-          labels: ${{ steps.meta-qtile.outputs.labels }}
-          build-args: |
-            QTILE_CI_BASE=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-ci-base:latest
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/qtile-custom-runner:fedora-44
-          cache-to: type=inline
-          provenance: false
+          docker load --input runner-images.tar
+          while IFS= read -r image; do
+            docker push "$image"
+          done < image-list.txt

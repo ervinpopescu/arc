@@ -7,9 +7,15 @@ echo " Linting Helm manifests..."
 TEMP_CHART_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_CHART_DIR"' EXIT
 
-# Pull the chart to temp directory
-echo " Pulling ARC chart..."
-helm pull oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set --version 0.13.1 -d "$TEMP_CHART_DIR" --untar
+# Pull the reviewed chart version used by deploy.sh.
+ARC_CHART_VERSION=$(sed -n 's/^readonly ARC_CHART_VERSION="\([^"]*\)"$/\1/p' scripts/minikube/deploy.sh)
+if [[ -z "$ARC_CHART_VERSION" ]]; then
+    echo " ARC chart version is not pinned in deploy.sh." >&2
+    exit 1
+fi
+echo " Pulling ARC chart version $ARC_CHART_VERSION..."
+helm pull oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+    --version "$ARC_CHART_VERSION" -d "$TEMP_CHART_DIR" --untar
 
 CHART_PATH="$TEMP_CHART_DIR/gha-runner-scale-set"
 
@@ -17,7 +23,7 @@ CHART_PATH="$TEMP_CHART_DIR/gha-runner-scale-set"
 # namespace as the scale set and applied before its Helm release.
 base_pvc_namespace=$(awk '$1 == "namespace:" { print $2; exit }' runners/base/manifests/tool-cache-pvc.yaml)
 base_runner_namespace=$(awk -F'"' '/namespaceOverride:/ { print $2; exit }' runners/base/values.runner-set.yaml)
-pvc_apply_line=$(grep -nF "kubectl apply -f \"\$TOOLCACHE_PVC_YAML\"" scripts/minikube/deploy.sh | cut -d: -f1 || true)
+pvc_apply_line=$(grep -nF 'TOOLCACHE_PVC_YAML' scripts/minikube/deploy.sh | grep -F 'kubectl' | cut -d: -f1 | head -1 || true)
 runner_install_line=$(grep -nF "helm_install \"\$RUNNER_INSTALLATION_NAME\"" scripts/minikube/deploy.sh | cut -d: -f1 || true)
 if [[ "$base_pvc_namespace" != "$base_runner_namespace" || -z "$pvc_apply_line" || -z "$runner_install_line" || "$pvc_apply_line" -ge "$runner_install_line" ]]; then
     echo " Tool-cache PVC must match the base runner namespace and be applied before the runner chart."
