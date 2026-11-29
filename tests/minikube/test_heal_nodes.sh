@@ -16,12 +16,20 @@ cat > "$tmpdir/bin/minikube" <<'MOCK'
 set -euo pipefail
 printf 'minikube:%s\n' "$*" >> "$HEAL_LOG"
 if [[ "$1" == status ]]; then
+  status_attempt=$(grep -c '^minikube:status ' "$HEAL_LOG")
   if [[ "$SCENARIO" == stopped ]]; then
     echo 'host: Stopped'
   else
     echo 'host: Running'
   fi
-  [[ "$SCENARIO" == status-error ]] && exit 1
+  if [[ "$SCENARIO" == status-error ]]; then
+    echo 'ssh: handshake failed: connection reset by peer' >&2
+    exit 1
+  fi
+  if [[ "$SCENARIO" == status-transient && "$status_attempt" == 1 ]]; then
+    echo 'ssh: handshake failed: connection reset by peer' >&2
+    exit 1
+  fi
   exit 0
 fi
 if [[ "$1" == node && "$2" == list ]]; then
@@ -63,7 +71,7 @@ if [[ "$1" == ssh ]]; then
   if [[ "$remote_command" == true ]]; then
     exit 0
   elif [[ "$remote_command" == *'ip -4 route show default'* ]]; then
-    if [[ "$node" == prod || "$SCENARIO" == healthy || "$SCENARIO" == unreachable || "$SCENARIO" == stuck || -f "$HEAL_LOG.fixed.$node" ]]; then
+    if [[ "$node" == prod || "$SCENARIO" == healthy || "$SCENARIO" == status-transient || "$SCENARIO" == unreachable || "$SCENARIO" == stuck || -f "$HEAL_LOG.fixed.$node" ]]; then
       echo 'default via 192.168.122.1 dev eth1'
     fi
   elif [[ "$remote_command" == *'systemctl restart systemd-networkd'* ]]; then
@@ -163,11 +171,19 @@ if grep -q '^ssh:' "$HEAL_LOG" || grep -q '^kubectl:' "$HEAL_LOG"; then
 fi
 
 reset_case
+export SCENARIO=status-transient
+run_heal
+[[ $(grep -c '^minikube:status -p prod$' "$HEAL_LOG") -eq 2 ]]
+[[ $(grep -c '^minikube:node list -p prod$' "$HEAL_LOG") -eq 1 ]]
+[[ $(grep -c '^ssh:prod:true$' "$HEAL_LOG") -eq 1 ]]
+
+reset_case
 export SCENARIO=status-error
 run_output=$(run_heal 2>&1)
 grep -F "Could not determine Minikube profile 'prod' status (exit 1); skipping node healing." <<<"$run_output" >/dev/null
-if grep -qE '^(ssh|kubectl):' "$HEAL_LOG"; then
-  echo "A failed Minikube status observation must skip all node and Kubernetes operations." >&2
+[[ $(grep -c '^minikube:status -p prod$' "$HEAL_LOG") -eq 3 ]]
+if grep -qE '^(minikube:node|ssh|kubectl):' "$HEAL_LOG"; then
+  echo "Repeated failed Minikube status observations must stop after three attempts and skip all node and Kubernetes operations." >&2
   exit 1
 fi
 
