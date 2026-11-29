@@ -140,7 +140,12 @@ for node in $nodes; do
   fi
   while IFS=$'\t' read -r pod ready; do
     [[ -z "$pod" || "$ready" == true ]] && continue
-    echo "Calico pod $pod on $node is not Ready; deleting it to restart immediately."
+    echo "Calico pod $pod on $node is not Ready."
+    if [[ "$DRY_RUN" == 1 ]]; then
+      echo "DRY_RUN: would delete Calico pod $pod on $node to restart it."
+      continue
+    fi
+    echo "Deleting Calico pod $pod on $node to restart it immediately."
     if ! timeout "$KUBECTL_COMMAND_TIMEOUT" kubectl --context "$PROFILE" delete pod -n kube-system "$pod"; then
       if api_reachable; then
         echo "ERROR: could not delete Calico pod $pod on $node." >&2
