@@ -30,12 +30,6 @@ release_runner_lock() {
 
 # --- Unbound DNS setup ---
 setup_unbound() {
-  if [[ "${DEFAULT_SKIP_UNBOUND_SETUP:-false}" == "true" ]]; then
-    echo "Skipping unbound DNS setup (DEFAULT_SKIP_UNBOUND_SETUP=true)."
-    echo
-    return
-  fi
-
   local conf_src
   conf_src="$(dirname "$0")/configs/unbound.conf"
   local conf_dst="/etc/unbound/unbound.conf.d/minikube.conf"

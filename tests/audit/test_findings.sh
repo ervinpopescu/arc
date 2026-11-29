@@ -22,13 +22,11 @@ grep -Fq -- '--version "$ARC_CHART_VERSION"' "$DEPLOY"
 grep -Fq 'readonly ARC_CHART_VERSION="0.14.2"' "$DEPLOY"
 grep -Fq 'if [[ -n "${TOOLCACHE_PVC_YAML:-}" ]]' "$DEPLOY"
 ! grep -Fq 'export TOOLCACHE_PVC_YAML="./runners/base/tool-cache-pvc.yaml"' "$DEPLOY"
-for defaults in base qtile job-applier laura-web; do
+for defaults in base qtile job-applier; do
   grep -q '^export DEFAULT_RUNNERSET_INSTALLATION_NAME=' "$ROOT_DIR/runners/$defaults/defaults.sh"
 done
 ! grep -q 'TOOLCACHE_PVC_YAML' "$ROOT_DIR/runners/job-applier/defaults.sh"
-! grep -q 'TOOLCACHE_PVC_YAML' "$ROOT_DIR/runners/laura-web/defaults.sh"
-grep -Fq 'export DEFAULT_SKIP_UNBOUND_SETUP="true"' "$ROOT_DIR/runners/laura-web/defaults.sh"
-for defaults in base qtile job-applier laura-web; do
+for defaults in base qtile job-applier; do
   selected=$(DEFAULT_MINIKUBE_PROFILE=staging bash -c "source '$ROOT_DIR/runners/$defaults/defaults.sh'; printf '%s' \"\$DEFAULT_MINIKUBE_PROFILE\"")
   [[ "$selected" == staging ]]
 done
@@ -518,21 +516,19 @@ grep -Fq -- '--context explicit' "$DIRECT_LOG"
 grep -Fq -- '--kube-context explicit' "$DIRECT_LOG"
 grep -Fq -- '-p explicit' "$DIRECT_LOG"
 
-# Verify deploy.sh honors DEFAULT_SKIP_UNBOUND_SETUP=true without touching unbound/sudo
-# while keeping default unbound setup behavior intact when unset.
+# Verify deploy.sh still runs the default unbound setup (sudo/systemctl) when no skip is configured.
 DEPLOY_FIXTURE="$TEMP_DIR/deploy-fixture"
 DEPLOY_BIN="$TEMP_DIR/deploy-bin"
 DEPLOY_LOG="$TEMP_DIR/deploy.log"
 mkdir -p "$DEPLOY_FIXTURE/scripts/minikube/configs" "$DEPLOY_FIXTURE/scripts/lib" \
-  "$DEPLOY_FIXTURE/runners/laura-web" "$DEPLOY_FIXTURE/runners/base/manifests" "$DEPLOY_BIN"
+  "$DEPLOY_FIXTURE/runners/base/manifests" "$DEPLOY_BIN"
 cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$DEPLOY_FIXTURE/scripts/minikube/deploy.sh"
 cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.sh" "$DEPLOY_FIXTURE/scripts/minikube/label-runner-nodes.sh"
 cp "$ROOT_DIR/scripts/lib/load-config.sh" "$DEPLOY_FIXTURE/scripts/lib/load-config.sh"
-cp "$ROOT_DIR/runners/laura-web/defaults.sh" "$DEPLOY_FIXTURE/runners/laura-web/defaults.sh"
-cp "$ROOT_DIR/runners/laura-web/values.runner-set.yaml" "$DEPLOY_FIXTURE/runners/laura-web/values.runner-set.yaml"
+cp "$ROOT_DIR/runners/base/values.runner-set.yaml" "$DEPLOY_FIXTURE/runners/base/values.runner-set.yaml"
 cp "$ROOT_DIR/runners/base/manifests/vpa-runners.yaml" "$DEPLOY_FIXTURE/runners/base/manifests/vpa-runners.yaml"
 printf 'server:\n' > "$DEPLOY_FIXTURE/scripts/minikube/configs/unbound.conf"
-printf 'export DEFAULT_RUNNERSET_INSTALLATION_NAME=default-set\nexport DEFAULT_RUNNERS_NAMESPACE=default-runners\nexport DEFAULT_SECRET_NAME=secret\nexport DEFAULT_OVERRIDES_PATH=./runners/laura-web/values.runner-set.yaml\n' \
+printf 'export DEFAULT_RUNNERSET_INSTALLATION_NAME=default-set\nexport DEFAULT_RUNNERS_NAMESPACE=default-runners\nexport DEFAULT_SECRET_NAME=secret\nexport DEFAULT_OVERRIDES_PATH=./runners/base/values.runner-set.yaml\n' \
   > "$DEPLOY_FIXTURE/runners/default-defaults.sh"
 cat > "$DEPLOY_BIN/sudo" <<EOF
 #!/usr/bin/env bash
@@ -587,15 +583,6 @@ EOF
 chmod +x "$DEPLOY_BIN"/* "$DEPLOY_FIXTURE/scripts/minikube"/*.sh
 (
   cd "$DEPLOY_FIXTURE"
-  : > "$DEPLOY_LOG"
-  GITHUB_TOKEN=dummy-token PATH="$DEPLOY_BIN:$PATH" \
-    bash scripts/minikube/deploy.sh runners/laura-web/defaults.sh <<< $'\n\n\n\n\n\n\n\n' >/dev/null
-  ! grep -Fq 'sudo:' "$DEPLOY_LOG"
-  ! grep -Fq 'systemctl:' "$DEPLOY_LOG"
-  grep -Fq -- '--version 0.14.2' "$DEPLOY_LOG"
-  ! grep -Fq 'upgrade --install arc ' "$DEPLOY_LOG"
-  grep -Fq 'upgrade --install laura-web ' "$DEPLOY_LOG"
-
   : > "$DEPLOY_LOG"
   GITHUB_TOKEN=dummy-token PATH="$DEPLOY_BIN:$PATH" \
     bash scripts/minikube/deploy.sh runners/default-defaults.sh <<< $'\n\n\n\n\n\n\n\n' >/dev/null
