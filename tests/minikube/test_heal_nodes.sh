@@ -14,6 +14,7 @@ printf '' > "$HEAL_LOG"
 cat > "$tmpdir/bin/minikube" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
+printf 'minikube-home:%s\n' "${MINIKUBE_HOME:-unset}" >> "$HEAL_LOG"
 printf 'minikube:%s\n' "$*" >> "$HEAL_LOG"
 if [[ "$1" == status ]]; then
   status_attempt=$(grep -c '^minikube:status ' "$HEAL_LOG")
@@ -147,6 +148,15 @@ reset_case() {
   rm -f "$HEAL_LOG.fixed."* "$HEAL_LOG.restarted."*
 }
 
+# The timers run without MINIKUBE_HOME; the script must default it like start.sh and keep an explicit value.
+env -u MINIKUBE_HOME XDG_DATA_HOME="$tmpdir/xdg-data" bash "$repo_root/scripts/minikube/heal-nodes.sh" "$repo_root/runners/qtile/defaults.sh" >/dev/null
+grep -qxF "minikube-home:$tmpdir/xdg-data/minikube" "$HEAL_LOG" || { echo 'Heal must default MINIKUBE_HOME to the XDG data dir when unset.' >&2; exit 1; }
+
+reset_case
+MINIKUBE_HOME="$tmpdir/custom-minikube" bash "$repo_root/scripts/minikube/heal-nodes.sh" "$repo_root/runners/qtile/defaults.sh" >/dev/null
+grep -qxF "minikube-home:$tmpdir/custom-minikube" "$HEAL_LOG" || { echo 'Heal must keep a pre-set MINIKUBE_HOME.' >&2; exit 1; }
+
+reset_case
 export SCENARIO=healthy
 run_heal
 if grep -q '^restart:' "$HEAL_LOG"; then
