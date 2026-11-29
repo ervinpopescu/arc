@@ -516,18 +516,17 @@ grep -Fq -- '--context explicit' "$DIRECT_LOG"
 grep -Fq -- '--kube-context explicit' "$DIRECT_LOG"
 grep -Fq -- '-p explicit' "$DIRECT_LOG"
 
-# Verify deploy.sh still runs the default unbound setup (sudo/systemctl) when no skip is configured.
+# Verify a normal deploy never runs host sudo/systemctl commands.
 DEPLOY_FIXTURE="$TEMP_DIR/deploy-fixture"
 DEPLOY_BIN="$TEMP_DIR/deploy-bin"
 DEPLOY_LOG="$TEMP_DIR/deploy.log"
-mkdir -p "$DEPLOY_FIXTURE/scripts/minikube/configs" "$DEPLOY_FIXTURE/scripts/lib" \
+mkdir -p "$DEPLOY_FIXTURE/scripts/minikube" "$DEPLOY_FIXTURE/scripts/lib" \
   "$DEPLOY_FIXTURE/runners/base/manifests" "$DEPLOY_BIN"
 cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$DEPLOY_FIXTURE/scripts/minikube/deploy.sh"
 cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.sh" "$DEPLOY_FIXTURE/scripts/minikube/label-runner-nodes.sh"
 cp "$ROOT_DIR/scripts/lib/load-config.sh" "$DEPLOY_FIXTURE/scripts/lib/load-config.sh"
 cp "$ROOT_DIR/runners/base/values.runner-set.yaml" "$DEPLOY_FIXTURE/runners/base/values.runner-set.yaml"
 cp "$ROOT_DIR/runners/base/manifests/vpa-runners.yaml" "$DEPLOY_FIXTURE/runners/base/manifests/vpa-runners.yaml"
-printf 'server:\n' > "$DEPLOY_FIXTURE/scripts/minikube/configs/unbound.conf"
 printf 'export DEFAULT_RUNNERSET_INSTALLATION_NAME=default-set\nexport DEFAULT_RUNNERS_NAMESPACE=default-runners\nexport DEFAULT_SECRET_NAME=secret\nexport DEFAULT_OVERRIDES_PATH=./runners/base/values.runner-set.yaml\n' \
   > "$DEPLOY_FIXTURE/runners/default-defaults.sh"
 cat > "$DEPLOY_BIN/sudo" <<EOF
@@ -537,18 +536,6 @@ EOF
 cat > "$DEPLOY_BIN/systemctl" <<EOF
 #!/usr/bin/env bash
 printf 'systemctl:%s\n' "\$*" >> "$DEPLOY_LOG"
-exit 0
-EOF
-cat > "$DEPLOY_BIN/unbound" <<'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
-cat > "$DEPLOY_BIN/diff" <<'EOF'
-#!/usr/bin/env bash
-exit 1
-EOF
-cat > "$DEPLOY_BIN/ss" <<'EOF'
-#!/usr/bin/env bash
 exit 0
 EOF
 cat > "$DEPLOY_BIN/minikube" <<'EOF'
@@ -586,8 +573,9 @@ chmod +x "$DEPLOY_BIN"/* "$DEPLOY_FIXTURE/scripts/minikube"/*.sh
   : > "$DEPLOY_LOG"
   GITHUB_TOKEN=dummy-token PATH="$DEPLOY_BIN:$PATH" \
     bash scripts/minikube/deploy.sh runners/default-defaults.sh <<< $'\n\n\n\n\n\n\n\n' >/dev/null
-  grep -Fq 'sudo:cp ' "$DEPLOY_LOG"
-  grep -Fq 'sudo:systemctl ' "$DEPLOY_LOG"
+  ! grep -Fq 'sudo:' "$DEPLOY_LOG"
+  ! grep -Fq 'systemctl:' "$DEPLOY_LOG"
+  grep -Fq 'diff upgrade arc ' "$DEPLOY_LOG"
 )
 
 echo "Audit finding regressions passed."
