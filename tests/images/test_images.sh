@@ -29,6 +29,14 @@ test_image() {
     echo " Image $name passed basic checks."
 }
 
+test_base_specifics() {
+    echo " Testing base runner image dependencies..."
+    docker run --rm "$BASE_IMAGE" unzip -v >/dev/null
+    docker run --rm "$BASE_IMAGE" rsync --version >/dev/null
+
+    echo " Base image passed dependency checks."
+}
+
 test_qtile_specifics() {
     echo " Testing Qtile specific image features..."
     docker run --rm "$QTILE_IMAGE" gcc --version >/dev/null
@@ -52,6 +60,7 @@ missing_images=0
 
 if docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
     test_image "$BASE_IMAGE" "Base Runner"
+    test_base_specifics
 else
     echo "  Required base image not found locally. Run 'make build' first."
     missing_images=$((missing_images + 1))
