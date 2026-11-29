@@ -8,7 +8,7 @@ ifneq (,$(wildcard ./.env))
 	export
 endif
 
-.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-audit test-minikube-heal test-all pre-commit
+.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal install-cleanup uninstall-cleanup deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-audit test-minikube-heal test-minikube-cleanup test-all pre-commit
 
 help:
 	@echo "Usage: make [target]"
@@ -20,6 +20,8 @@ help:
 	@echo "  harden-ssh                Disable OpenSSH PerSourcePenalties on minikube nodes"
 	@echo "  install-heal              Install and enable the Minikube node-heal timer"
 	@echo "  uninstall-heal            Disable and remove the Minikube node-heal timer"
+	@echo "  install-cleanup           Install and enable the Minikube node-cleanup timer"
+	@echo "  uninstall-cleanup         Disable and remove the Minikube node-cleanup timer"
 	@echo "  deploy-base               Deploy base runner scale set"
 	@echo "  deploy-qtile              Deploy qtile runner scale set"
 	@echo "  deploy-monitoring         Deploy lightweight Prometheus and metrics-server"
@@ -36,7 +38,9 @@ help:
 	@echo "  test-manifests            Lint and template Helm manifests"
 	@echo "  test-cluster              Verify live cluster state and PVC access"
 	@echo "  test-audit                Run deployment and workflow audit regressions"
-	@echo "  test-all                  Run manifests, audit, and image tests"
+	@echo "  test-minikube-heal        Run Minikube node-heal regression tests"
+	@echo "  test-minikube-cleanup     Run Minikube node-cleanup regression tests"
+	@echo "  test-all                  Run manifests, audit, image, and Minikube tests"
 	@echo "  pre-commit                Run pre-commit hooks on all files"
 
 build:
@@ -89,6 +93,25 @@ uninstall-heal:
 	  rm -f "$$HOME/.config/systemd/user/minikube-heal.service" "$$HOME/.config/systemd/user/minikube-heal.timer"; \
 	  systemctl --user daemon-reload
 
+install-cleanup:
+	@set -e; \
+	  read -r -p "Install and enable the Minikube node-cleanup timer for this user? [y/N] " answer; \
+	  [[ "$$answer" == [yY] || "$$answer" == [yY][eE][sS] ]] || { echo "Cancelled."; exit 1; }; \
+	  service_dir="$$HOME/.config/systemd/user"; \
+	  mkdir -p "$$service_dir"; \
+	  repo_root="$$(printf '%s' "$(REPO_ROOT)" | sed -e 's/[&|\\]/\\&/g' -e 's/"/\\"/g' -e 's/%/%%/g')"; \
+	  sed "s|@REPO_ROOT@|$$repo_root|g" "$(REPO_ROOT)/scripts/minikube/systemd/minikube-cleanup.service" > "$$service_dir/minikube-cleanup.service"; \
+	  install -m 0644 "$(REPO_ROOT)/scripts/minikube/systemd/minikube-cleanup.timer" "$$service_dir/minikube-cleanup.timer"; \
+	  systemctl --user daemon-reload; \
+	  systemctl --user enable --now minikube-cleanup.timer
+
+uninstall-cleanup:
+	@read -r -p "Disable and remove the Minikube node-cleanup timer for this user? [y/N] " answer; \
+	  [[ "$$answer" == [yY] || "$$answer" == [yY][eE][sS] ]] || { echo "Cancelled."; exit 1; }; \
+	  systemctl --user disable --now minikube-cleanup.timer 2>/dev/null || true; \
+	  rm -f "$$HOME/.config/systemd/user/minikube-cleanup.service" "$$HOME/.config/systemd/user/minikube-cleanup.timer"; \
+	  systemctl --user daemon-reload
+
 deploy-monitoring:
 	@bash -c 'source $(DEFAULTS) && profile=$${DEFAULT_MINIKUBE_PROFILE:-prod} && \
 	  kubectl --context "$$profile" apply -f runners/base/manifests/prometheus-lite.yaml && \
@@ -138,7 +161,10 @@ test-cluster:
 test-minikube-heal:
 	bash tests/minikube/test_heal_nodes.sh
 
-test-all: test-manifests test-audit test-images test-minikube-heal
+test-minikube-cleanup:
+	bash tests/minikube/test_cleanup_nodes.sh
+
+test-all: test-manifests test-audit test-images test-minikube-heal test-minikube-cleanup
 
 pre-commit:
 	pre-commit run --all-files

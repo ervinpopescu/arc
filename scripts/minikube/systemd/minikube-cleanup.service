@@ -1,0 +1,13 @@
+[Unit]
+Description=Clean up Minikube node disk (orphaned runner work dirs and unused images)
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=oneshot
+# Background housekeeping must never compete with runner jobs for CPU or disk.
+Nice=19
+IOSchedulingClass=idle
+# Two nodes with large work-dir deletions can take a while; keep headroom beyond the per-command timeouts.
+TimeoutStartSec=1h
+# @REPO_ROOT@ is replaced by `make install-cleanup` for this checkout.
+ExecStart=/bin/bash "@REPO_ROOT@/scripts/minikube/cleanup-nodes.sh"
