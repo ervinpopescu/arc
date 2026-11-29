@@ -5,6 +5,8 @@ DEFAULTS="${1:-$(dirname "$0")/../../runners/qtile/defaults.sh}"
 # shellcheck source=/dev/null
 source "$DEFAULTS"
 
+export MINIKUBE_HOME="${MINIKUBE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/minikube}"
+
 PROFILE="${DEFAULT_MINIKUBE_PROFILE:-prod}"
 LOCK_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
 exec 9>"$LOCK_DIR/minikube-cleanup-${PROFILE}.lock"

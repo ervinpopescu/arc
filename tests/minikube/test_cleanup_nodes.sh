@@ -23,6 +23,7 @@ printf '' > "$CLEANUP_LOG"
 cat > "$tmpdir/bin/minikube" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
+printf 'minikube-home:%s\n' "${MINIKUBE_HOME:-unset}" >> "$CLEANUP_LOG"
 # ssh calls are logged once, with their remote command, below.
 [[ "$1" == ssh ]] || printf 'minikube:%s\n' "$*" >> "$CLEANUP_LOG"
 
@@ -241,6 +242,14 @@ FRESH="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-fresh-work"
 TOOL_CACHE="$HOSTPATH_ROOT/qtile-runners/tool-cache-runnerset"
 OTHER="$HOSTPATH_ROOT/qtile-runners/other-dir"
 POD_HOSTPATH="$HOSTPATH_ROOT/base-runners/hostpath-volume-runner-x-work"
+
+# The timers run without MINIKUBE_HOME; the script must default it like start.sh and keep an explicit value.
+reset_case
+env -u MINIKUBE_HOME XDG_DATA_HOME="$tmpdir/xdg-data" bash "$repo_root/scripts/minikube/cleanup-nodes.sh" "$repo_root/runners/qtile/defaults.sh" >/dev/null 2>&1
+grep -qxF "minikube-home:$tmpdir/xdg-data/minikube" "$CLEANUP_LOG" || fail 'Cleanup must default MINIKUBE_HOME to the XDG data dir when unset.'
+reset_case
+MINIKUBE_HOME="$tmpdir/custom-minikube" bash "$repo_root/scripts/minikube/cleanup-nodes.sh" "$repo_root/runners/qtile/defaults.sh" >/dev/null 2>&1
+grep -qxF "minikube-home:$tmpdir/custom-minikube" "$CLEANUP_LOG" || fail 'Cleanup must keep a pre-set MINIKUBE_HOME.'
 
 # Orphan detection with PV/PVC/pod protection, min-age, tool-cache, and name pattern.
 # The CRLF-terminated find output must still yield accepted candidates and parsed sizes.

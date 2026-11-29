@@ -18,6 +18,8 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/../lib/load-config.sh"
 load_project_config "$SCRIPT_DIR/../.."
 
+export MINIKUBE_HOME="${MINIKUBE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/minikube}"
+
 PROFILE="${DEFAULT_MINIKUBE_PROFILE:-prod}"
 
 if ! minikube status -p "$PROFILE" >/dev/null 2>&1; then

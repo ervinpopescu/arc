@@ -13,6 +13,8 @@ load_project_config "$SCRIPT_DIR/../.."
 # shellcheck source=/dev/null
 source "$1"
 
+export MINIKUBE_HOME="${MINIKUBE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/minikube}"
+
 KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
 RUNNER_LOCK_NAME="arc-tool-maintenance-lock"
 runner_lock_acquired=false
