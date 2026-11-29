@@ -154,6 +154,18 @@ minikube ssh -p prod -n prod-m02 -- sudo systemctl restart systemd-networkd
 
 The root trigger for the guest networkd failure has not been determined. The existing `minikube.service` is not modified; do not restart it just to run node healing, since its stop action stops the production cluster.
 
+## Node disk cleanup
+
+The cleanup timer runs every 30 minutes on every Minikube node. It removes runner work dirs under `/mnt/vda1/hostpath-provisioner/<namespace>/` that match `*-runner-*-work`, are older than six hours, and have no PV, PVC, or pod reference. Each run deletes in batches of 25 dirs (`CLEANUP_BATCH_SIZE`), capped at 20 batches and 30 minutes (`MAX_CLEANUP_BATCHES`, `CLEANUP_TIME_BUDGET_SECONDS`); leftovers are picked up by the next run. It prunes unused images only when `/mnt/vda1` is above 70%, and never touches the shared tool cache or kubelet/containerd.
+
+```bash
+make install-cleanup    # Install and enable the timer (prompts for confirmation)
+DRY_RUN=1 ./scripts/minikube/cleanup-nodes.sh   # Report what would be removed or pruned
+make uninstall-cleanup  # Disable and remove the timer (prompts for confirmation)
+```
+
+The script logs each removal with its size and warns when a Released PV with reclaimPolicy Delete needs manual review; it does not delete PV objects.
+
 ## Related Repositories
 
 - **[dots](https://github.com/ervinpopescu/dots)**: Host machine and user dotfiles configuration — provides user-level `minikube.service` and `port-fwd-prometheus.service` that integrate with this setup.

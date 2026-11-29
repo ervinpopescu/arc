@@ -1,0 +1,460 @@
+#!/bin/bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+mkdir -p "$tmpdir/bin" "$tmpdir/runtime" "$tmpdir/fixtures"
+unset DEFAULT_MINIKUBE_PROFILE DRY_RUN FORCE_IMAGE_PRUNE MIN_AGE_MINUTES FAKE_FIND_OUTPUT PRUNED_USAGE
+unset CLEANUP_BATCH_SIZE MAX_CLEANUP_BATCHES CLEANUP_TIME_BUDGET_SECONDS FAKE_RM_DELAY FAKE_RM_FAIL
+export XDG_RUNTIME_DIR="$tmpdir/runtime"
+export CLEANUP_LOG="$tmpdir/log"
+export FIXTURES="$tmpdir/fixtures"
+export HOSTPATH_ROOT="$tmpdir/hostpath"
+export DISK_PATH="$tmpdir/disk"
+export DISK_USAGE_FILE="$tmpdir/disk-usage"
+export SCENARIO=healthy
+export PATH="$tmpdir/bin:$PATH"
+printf '' > "$CLEANUP_LOG"
+
+# The fake node filesystem lives on prod-m02 only; prod sees no candidates so each orphan is handled once.
+cat > "$tmpdir/bin/minikube" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+# ssh calls are logged once, with their remote command, below.
+[[ "$1" == ssh ]] || printf 'minikube:%s\n' "$*" >> "$CLEANUP_LOG"
+
+remote_output() {
+  local node=$1 remote_command=$2
+  if [[ "$remote_command" == true ]]; then
+    return 0
+  fi
+  if [[ "$remote_command" == "sudo find "* ]]; then
+    if [[ "$node" != prod-m02 ]]; then
+      return 0
+    fi
+    if [[ -n "${FAKE_FIND_OUTPUT:-}" ]]; then
+      printf '%b' "$FAKE_FIND_OUTPUT"
+      return 0
+    fi
+  fi
+  if [[ "$remote_command" == *"rm -rf"* ]]; then
+    if [[ -n "${FAKE_RM_DELAY:-}" ]]; then
+      sleep "$FAKE_RM_DELAY"
+    fi
+    if [[ -n "${FAKE_RM_FAIL:-}" ]]; then
+      return 1
+    fi
+  fi
+  bash -c "$remote_command"
+}
+if [[ "$1" == status ]]; then
+  if [[ "$SCENARIO" == stopped ]]; then
+    echo 'host: Stopped'
+  else
+    echo 'host: Running'
+  fi
+  [[ "$SCENARIO" == status-error ]] && exit 1
+  exit 0
+fi
+if [[ "$1" == node && "$2" == list ]]; then
+  printf 'prod\t192.168.39.1\nprod-m02\t192.168.39.2\n'
+  exit 0
+fi
+if [[ "$1" == ssh ]]; then
+  node=""
+  remote_command=""
+  while (($#)); do
+    if [[ "$1" == -n ]]; then
+      node="$2"
+      shift 2
+    elif [[ "$1" == -- ]]; then
+      shift
+      remote_command="$*"
+      break
+    else
+      shift
+    fi
+  done
+  printf 'ssh:%s:%s\n' "$node" "$remote_command" >> "$CLEANUP_LOG"
+  if [[ "$SCENARIO" == unreachable && "$node" == prod-m02 ]]; then
+    exit 1
+  fi
+  # Real minikube ssh terminates every output line with CRLF; the cleanup script must strip it.
+  remote_output "$node" "$remote_command" | sed 's/$/\r/'
+  exit 0
+fi
+echo "Unexpected minikube command: $*" >&2
+exit 1
+MOCK
+
+cat > "$tmpdir/bin/kubectl" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+printf 'kubectl:%s\n' "$*" >> "$CLEANUP_LOG"
+if [[ "$SCENARIO" == api-down ]]; then
+  echo 'The connection to the server was refused' >&2
+  exit 1
+fi
+case "$*" in
+  '--context prod get pv -o json') cat "$FIXTURES/pv.json" ;;
+  '--context prod get pvc -A -o json') cat "$FIXTURES/pvc.json" ;;
+  '--context prod get pods -A -o json') cat "$FIXTURES/pods.json" ;;
+  *) echo "Unexpected kubectl command: $*" >&2; exit 1 ;;
+esac
+MOCK
+
+cat > "$tmpdir/bin/df" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+read -r percent used_kb < "$DISK_USAGE_FILE"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'fake 1000000 %s 0 %s%% %s\n' "$used_kb" "$percent" "${@: -1}"
+MOCK
+
+cat > "$tmpdir/bin/crictl" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+printf 'crictl:%s\n' "$*" >> "$CLEANUP_LOG"
+echo 'Deleted: registry.example/unused:latest'
+if [[ -n "${PRUNED_USAGE:-}" ]]; then
+  printf '%s\n' "$PRUNED_USAGE" > "$DISK_USAGE_FILE"
+fi
+MOCK
+
+cat > "$tmpdir/bin/sudo" <<'MOCK'
+#!/bin/bash
+exec "$@"
+MOCK
+chmod +x "$tmpdir/bin/minikube" "$tmpdir/bin/kubectl" "$tmpdir/bin/df" "$tmpdir/bin/crictl" "$tmpdir/bin/sudo"
+
+setup_fixture() {
+  rm -rf "$HOSTPATH_ROOT" "$DISK_PATH" "$tmpdir/outside-runner-z-work" "$tmpdir/x-runner-evil-work"
+  mkdir -p "$HOSTPATH_ROOT/qtile-runners" "$HOSTPATH_ROOT/base-runners" "$DISK_PATH" \
+    "$tmpdir/outside-runner-z-work" "$tmpdir/x-runner-evil-work"
+  local dir
+  for dir in qtile-runners/arc-qtile-runner-abc-work \
+    qtile-runners/arc-qtile-runner-def-work \
+    qtile-runners/arc-qtile-runner-ghi-work \
+    qtile-runners/arc-qtile-runner-jkl-work \
+    qtile-runners/arc-qtile-runner-mno-work \
+    qtile-runners/arc-qtile-runner-fresh-work \
+    qtile-runners/tool-cache-runnerset \
+    qtile-runners/other-dir \
+    base-runners/hostpath-volume-runner-x-work; do
+    mkdir -p "$HOSTPATH_ROOT/$dir"
+    printf 'cache\n' > "$HOSTPATH_ROOT/$dir/file"
+  done
+  # Only the fresh dir keeps a recent mtime; everything else is older than the default 6h minimum age.
+  find "$HOSTPATH_ROOT" -mindepth 2 -maxdepth 2 -type d ! -name '*fresh*' -exec touch -d '7 hours ago' {} +
+
+  cat > "$FIXTURES/pv.json" <<JSON
+{"items":[
+  {"metadata":{"name":"pv-ghi"},"spec":{"persistentVolumeReclaimPolicy":"Retain","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-ghi-work"},"claimRef":{"namespace":"qtile-runners","name":"live-claim"}},"status":{"phase":"Bound"}},
+  {"metadata":{"name":"pv-jkl"},"spec":{"persistentVolumeReclaimPolicy":"Delete","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-jkl-work"},"claimRef":{"namespace":"qtile-runners","name":"old-claim"}},"status":{"phase":"Released"}}
+]}
+JSON
+  cat > "$FIXTURES/pvc.json" <<'JSON'
+{"items":[{"metadata":{"namespace":"qtile-runners","name":"arc-qtile-runner-def-work"}}]}
+JSON
+  cat > "$FIXTURES/pods.json" <<JSON
+{"items":[
+  {"metadata":{"namespace":"qtile-runners","name":"runner-a"},"spec":{"volumes":[{"name":"work","persistentVolumeClaim":{"claimName":"arc-qtile-runner-mno-work"}}]}},
+  {"metadata":{"namespace":"base-runners","name":"runner-b"},"spec":{"volumes":[{"name":"host","hostPath":{"path":"$HOSTPATH_ROOT/base-runners/hostpath-volume-runner-x-work"}},{"name":"cfg","configMap":{"name":"x"}}]}}
+]}
+JSON
+}
+
+reset_case() {
+  : > "$CLEANUP_LOG"
+  setup_fixture
+  echo '60 1000' > "$DISK_USAGE_FILE"
+  SCENARIO=healthy
+}
+
+run_cleanup() {
+  bash "$repo_root/scripts/minikube/cleanup-nodes.sh" "$repo_root/runners/qtile/defaults.sh"
+}
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+assert_dir_exists() {
+  [[ -d "$1" ]] || fail "Expected directory to remain: $1"
+}
+assert_dir_missing() {
+  [[ ! -e "$1" ]] || fail "Expected directory to be removed: $1"
+}
+assert_output_has() {
+  grep -Fq -- "$2" <<<"$1" || fail "Missing output: $2"
+}
+assert_output_lacks() {
+  ! grep -Fq -- "$2" <<<"$1" || fail "Unexpected output: $2"
+}
+assert_log_count() {
+  local count
+  count=$(grep -cF -- "$1" "$CLEANUP_LOG" || true)
+  [[ "$count" -eq "$2" ]] || fail "Expected $2 log line(s) matching '$1', found $count."
+}
+assert_no_log() {
+  if grep -Eq -- "$1" "$CLEANUP_LOG"; then
+    fail "Unexpected log entry matching: $1"
+  fi
+}
+
+ABC="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-abc-work"
+DEF="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-def-work"
+GHI="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-ghi-work"
+JKL="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-jkl-work"
+MNO="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-mno-work"
+FRESH="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-fresh-work"
+TOOL_CACHE="$HOSTPATH_ROOT/qtile-runners/tool-cache-runnerset"
+OTHER="$HOSTPATH_ROOT/qtile-runners/other-dir"
+POD_HOSTPATH="$HOSTPATH_ROOT/base-runners/hostpath-volume-runner-x-work"
+
+# Orphan detection with PV/PVC/pod protection, min-age, tool-cache, and name pattern.
+# The CRLF-terminated find output must still yield accepted candidates and parsed sizes.
+reset_case
+output=$(run_cleanup 2>&1)
+assert_dir_missing "$ABC"
+assert_output_lacks "$output" "refusing to touch"
+assert_output_lacks "$output" "(0 bytes)"
+assert_no_log 'tool-cache-runnerset'
+assert_dir_exists "$DEF"
+assert_dir_exists "$GHI"
+assert_dir_exists "$JKL"
+assert_dir_exists "$MNO"
+assert_dir_exists "$POD_HOSTPATH"
+assert_dir_exists "$FRESH"
+assert_dir_exists "$TOOL_CACHE"
+assert_dir_exists "$OTHER"
+assert_log_count 'rm -rf --one-file-system' 1
+assert_log_count "rm -rf --one-file-system -- $ABC" 1
+assert_output_has "$output" "Removed orphaned $ABC on prod-m02"
+assert_output_has "$output" "WARNING: Released PV pv-jkl has reclaimPolicy Delete; leaving it and its hostPath data in place for manual review."
+assert_no_log '^ssh:.*crictl'
+
+# A second run is a no-op.
+reset_case
+run_cleanup >/dev/null 2>&1
+: > "$CLEANUP_LOG"
+output=$(run_cleanup 2>&1)
+assert_dir_exists "$DEF"
+assert_output_lacks "$output" "Removed orphaned"
+assert_log_count 'rm -rf --one-file-system' 0
+
+# Min-age: a huge minimum age keeps even the orphan.
+reset_case
+MIN_AGE_MINUTES=100000 run_cleanup >/dev/null 2>&1
+assert_dir_exists "$ABC"
+assert_log_count 'rm -rf --one-file-system' 0
+
+# Dry run reports orphan removal and prune intent without deleting or pruning.
+reset_case
+echo '80 1000' > "$DISK_USAGE_FILE"
+output=$(DRY_RUN=1 run_cleanup 2>&1)
+assert_dir_exists "$ABC"
+assert_output_has "$output" "DRY_RUN: would remove orphaned $ABC on prod-m02"
+assert_output_has "$output" "DRY_RUN: would prune unused images on prod-m02 (80% used)."
+assert_log_count 'rm -rf --one-file-system' 0
+assert_log_count 'crictl' 0
+
+# Batching: orphans keep find order, are grouped by CLEANUP_BATCH_SIZE, and protected dirs never reach a batch.
+B1="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-1-work"
+B2="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-2-work"
+B3="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-3-work"
+B4="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-4-work"
+B5="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-5-work"
+BATCH_FIND_OUTPUT="$ABC\n$DEF\n$B1\n$GHI\n$B2\n$MNO\n$B3\n$JKL\n$B4\n$POD_HOSTPATH\n$B5\n"
+add_batch_orphans() {
+  local n dir
+  for n in 1 2 3 4 5; do
+    dir="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-$n-work"
+    mkdir -p "$dir"
+    printf 'cache\n' > "$dir/file"
+    touch -d '7 hours ago' "$dir"
+  done
+}
+assert_not_batched() {
+  if grep '^ssh:prod-m02:sudo du' "$CLEANUP_LOG" | grep -Fq -- "$1"; then
+    fail "Protected dir was sent to a batch: $1"
+  fi
+}
+
+reset_case
+add_batch_orphans
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 run_cleanup 2>&1)
+assert_log_count 'rm -rf --one-file-system' 3
+assert_log_count "rm -rf --one-file-system -- $ABC $B1" 1
+assert_log_count "rm -rf --one-file-system -- $B2 $B3" 1
+assert_log_count "rm -rf --one-file-system -- $B4 $B5" 1
+assert_output_has "$output" "Batch 3 on prod-m02 removed 2 orphaned dir(s)"
+assert_output_has "$output" "$DISK_PATH on prod-m02 is 60% used after batch 3."
+for protected in "$DEF" "$GHI" "$JKL" "$MNO" "$POD_HOSTPATH"; do
+  assert_not_batched "$protected"
+done
+assert_dir_missing "$B5"
+
+# The default batch size sends all six orphans in one node call.
+reset_case
+add_batch_orphans
+FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" run_cleanup >/dev/null 2>&1
+assert_log_count 'rm -rf --one-file-system' 1
+assert_log_count "rm -rf --one-file-system -- $ABC $B1 $B2 $B3 $B4 $B5" 1
+
+# The per-run batch cap defers the rest to the next timer run.
+reset_case
+add_batch_orphans
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 MAX_CLEANUP_BATCHES=2 run_cleanup 2>&1)
+assert_log_count 'rm -rf --one-file-system' 2
+assert_dir_missing "$B3"
+assert_dir_exists "$B4"
+assert_dir_exists "$B5"
+assert_output_has "$output" "Batch cap of 2 reached; leaving remaining orphaned dirs on prod-m02 for the next run."
+
+# A failed batch stops deletion on that node, warns, and does not fail the run or skip later node steps.
+reset_case
+add_batch_orphans
+echo '80 1000' > "$DISK_USAGE_FILE"
+run_status=0
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 FAKE_RM_FAIL=1 run_cleanup 2>&1) || run_status=$?
+[[ "$run_status" -eq 0 ]] || fail "A failed batch must not fail the run (exit $run_status)."
+assert_output_has "$output" "WARNING: batch 1 on prod-m02 failed; stopping runner work dir cleanup on prod-m02."
+assert_log_count 'rm -rf --one-file-system' 1
+for dir in "$ABC" "$B1" "$B2" "$B3" "$B4" "$B5"; do
+  assert_dir_exists "$dir"
+done
+# prod prunes first, then prod-m02 still runs its prune after the failed batch.
+assert_log_count 'crictl:rmi --prune' 2
+
+# The time budget is checked before each batch, so a slow batch ends the run before the next one.
+reset_case
+add_batch_orphans
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 CLEANUP_TIME_BUDGET_SECONDS=2 FAKE_RM_DELAY=2.1 run_cleanup 2>&1)
+assert_log_count 'rm -rf --one-file-system' 1
+assert_output_has "$output" "Time budget of 2s reached; leaving remaining orphaned dirs on prod-m02 for the next run."
+assert_dir_exists "$B5"
+
+# Dry run walks the same batches with read-only du calls and removes nothing.
+reset_case
+add_batch_orphans
+output=$(DRY_RUN=1 FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 run_cleanup 2>&1)
+assert_dir_exists "$ABC"
+assert_dir_exists "$B5"
+assert_log_count 'rm -rf --one-file-system' 0
+assert_log_count 'sudo du -sk' 3
+assert_output_has "$output" "DRY_RUN: batch 3 on prod-m02 would remove 2 orphaned dir(s)"
+assert_output_has "$output" "DRY_RUN: would remove orphaned $B5 on prod-m02"
+
+# Path escape: candidates outside the hostpath tree must be refused, not touched.
+reset_case
+run_status=0
+output=$(FAKE_FIND_OUTPUT="$HOSTPATH_ROOT/../x-runner-evil-work\n$tmpdir/outside-runner-z-work\n$HOSTPATH_ROOT/qtile-runners/../../outside-runner-z-work\n" run_cleanup 2>&1) || run_status=$?
+[[ "$run_status" -eq 1 ]] || fail "Escaping candidates must fail the run (exit $run_status)."
+assert_output_has "$output" "ERROR: refusing to touch '$HOSTPATH_ROOT/../x-runner-evil-work' on prod-m02"
+assert_output_has "$output" "ERROR: refusing to touch '$tmpdir/outside-runner-z-work' on prod-m02"
+assert_dir_exists "$tmpdir/x-runner-evil-work"
+assert_dir_exists "$tmpdir/outside-runner-z-work"
+assert_log_count 'rm -rf --one-file-system' 0
+assert_dir_exists "$ABC"
+
+# Names outside the runner work dir pattern, including the shared tool cache, are never removed.
+reset_case
+run_status=0
+output=$(FAKE_FIND_OUTPUT="$TOOL_CACHE\n$OTHER\n" run_cleanup 2>&1) || run_status=$?
+[[ "$run_status" -eq 1 ]] || fail "Non-matching candidates must fail the run (exit $run_status)."
+assert_output_has "$output" "ERROR: refusing to touch '$TOOL_CACHE' on prod-m02"
+assert_output_has "$output" "ERROR: refusing to touch '$OTHER' on prod-m02"
+assert_dir_exists "$TOOL_CACHE"
+assert_dir_exists "$OTHER"
+assert_log_count 'rm -rf --one-file-system' 0
+
+# Unreachable API: no node or disk operations at all.
+reset_case
+SCENARIO=api-down
+output=$(run_cleanup 2>&1)
+assert_output_has "$output" "Could not list PVs, PVCs, or pods for Minikube profile 'prod'; skipping node cleanup."
+assert_no_log '^ssh:'
+assert_dir_exists "$ABC"
+
+# Stopped cluster and failed status observation skip before any kubectl or ssh call.
+reset_case
+SCENARIO=stopped
+output=$(run_cleanup 2>&1)
+assert_output_has "$output" "Minikube profile 'prod' is not running; skipping node cleanup."
+assert_no_log '^(ssh|kubectl):'
+reset_case
+SCENARIO=status-error
+output=$(run_cleanup 2>&1)
+assert_output_has "$output" "Could not determine Minikube profile 'prod' status (exit 1); skipping node cleanup."
+assert_no_log '^(ssh|kubectl):'
+
+# Unreachable node is skipped, leaving its directories alone.
+reset_case
+SCENARIO=unreachable
+output=$(run_cleanup 2>&1)
+assert_output_has "$output" "Node prod-m02 unreachable, skipping."
+assert_log_count 'ssh:prod-m02:sudo find' 0
+assert_dir_exists "$ABC"
+
+# Image prune is gated by the usage threshold. The fake disk is shared by both mock nodes, so
+# prod prunes first (sees 75%) and prod-m02 then sees the post-prune 65% and does not prune.
+reset_case
+echo '75 1000' > "$DISK_USAGE_FILE"
+output=$(PRUNED_USAGE='65 500' run_cleanup 2>&1)
+assert_output_has "$output" "Pruned unused images on prod: 75% -> 65% used (512000 bytes freed)."
+assert_log_count 'crictl:rmi --prune' 1
+
+reset_case
+FORCE_IMAGE_PRUNE=1 run_cleanup >/dev/null 2>&1
+assert_log_count 'crictl:rmi --prune' 2
+
+reset_case
+run_cleanup >/dev/null 2>&1
+assert_log_count 'crictl' 0
+
+# Still above the high-water mark after prune: warn but succeed.
+reset_case
+echo '95 1000' > "$DISK_USAGE_FILE"
+run_status=0
+output=$(run_cleanup 2>&1) || run_status=$?
+[[ "$run_status" -eq 0 ]] || fail "High-water warnings must not fail the run."
+assert_output_has "$output" "WARNING: $DISK_PATH on prod-m02 is 95% used, above the 90% high-water mark."
+
+# A held lock makes a second instance exit immediately without touching the cluster.
+reset_case
+(
+  exec 8>"$XDG_RUNTIME_DIR/minikube-cleanup-prod.lock"
+  flock 8
+  touch "$tmpdir/lock-held"
+  sleep 3
+) &
+holder_pid=$!
+for _ in {1..50}; do
+  [[ -e "$tmpdir/lock-held" ]] && break
+  sleep 0.1
+done
+start=$(date +%s)
+run_cleanup >/dev/null 2>&1
+elapsed=$(( $(date +%s) - start ))
+wait "$holder_pid"
+(( elapsed < 2 )) || fail "A held lock must make the second instance exit immediately."
+assert_no_log '^(minikube|kubectl):'
+assert_dir_exists "$ABC"
+
+# Invalid config is rejected before any action.
+reset_case
+run_status=0
+HOSTPATH_ROOT='/tmp/has space' run_cleanup >/dev/null 2>&1 || run_status=$?
+[[ "$run_status" -eq 1 ]] || fail "Unsafe HOSTPATH_ROOT must be rejected."
+assert_no_log '^(minikube|kubectl):'
+
+# Invalid batch settings are rejected before any action.
+reset_case
+run_status=0
+CLEANUP_BATCH_SIZE=0 run_cleanup >/dev/null 2>&1 || run_status=$?
+[[ "$run_status" -eq 1 ]] || fail "A zero batch size must be rejected."
+assert_no_log '^(minikube|kubectl):'
+
+echo "Minikube node cleanup tests passed."

@@ -30,6 +30,10 @@ VPA targets a replica=0 shadow deployment (not the StatefulSet directly) with `u
 
 A systemd service ensures Minikube auto-restarts on failure or OOM.
 
+### Node Disk Cleanup
+
+`scripts/minikube/cleanup-nodes.sh` runs every 30 minutes via the user timer `minikube-cleanup.timer` (`make install-cleanup`). On each node it removes orphaned `*-runner-*-work` dirs under `/mnt/vda1/hostpath-provisioner/<namespace>/` (override with `HOSTPATH_ROOT`) that are older than `MIN_AGE_MINUTES` (default 360) and referenced by no PV (any phase), PVC, or pod. Deletion runs in batches of `CLEANUP_BATCH_SIZE` (default 25), one node call per batch with one timeout each; a run stops after `MAX_CLEANUP_BATCHES` batches (default 20) or `CLEANUP_TIME_BUDGET_SECONDS` (default 1800), and leftovers wait for the next timer run. A failed batch warns and stops deletion on that node only. It never touches `tool-cache-runnerset`, other names, or the parent dirs, and refuses any path outside the tree. Released PVs with reclaimPolicy Delete are only logged. It prunes unused images with `crictl rmi --prune` when `/mnt/vda1` usage exceeds 70% (`FORCE_IMAGE_PRUNE=1` forces it) and warns above 90%. It never restarts kubelet or containerd. The script skips when the cluster or a node is unreachable and holds a flock. `DRY_RUN=1` reports without changes.
+
 ### CI/CD
 
 `.github/workflows/build-images.yaml`: lint -> build-and-test -> conditional push (main branch only). Triggered by changes to images/, runners/, scripts/, tests/, Makefile, plus weekly schedule. `.github/workflows/cleanup-images.yaml`: monthly cleanup of GHCR versions older than 90 days.
@@ -58,6 +62,7 @@ make deploy-infra    # Deploy Prometheus + VPA
 ```bash
 make test-manifests  # Lint Helm charts and verify template substitution
 make test-audit      # Exercise deployment and cleanup workflow regressions
+make test-minikube-cleanup  # Exercise node disk cleanup against stubbed minikube/kubectl
 make test-images     # Verify binaries and permissions in built images
 make test-cluster    # Verify live cluster health and PVC access
 make test-all        # Run test-manifests + test-audit + test-images
