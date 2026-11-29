@@ -49,12 +49,14 @@ remote_output() {
   bash -c "$remote_command"
 }
 if [[ "$1" == status ]]; then
+  status_attempt=$(grep -c '^minikube:status ' "$CLEANUP_LOG")
   if [[ "$SCENARIO" == stopped ]]; then
     echo 'host: Stopped'
   else
     echo 'host: Running'
   fi
   [[ "$SCENARIO" == status-error ]] && exit 1
+  [[ "$SCENARIO" == status-transient && "$status_attempt" == 1 ]] && exit 1
   exit 0
 fi
 if [[ "$1" == node && "$2" == list ]]; then
@@ -388,7 +390,20 @@ reset_case
 SCENARIO=status-error
 output=$(run_cleanup 2>&1)
 assert_output_has "$output" "Could not determine Minikube profile 'prod' status (exit 1); skipping node cleanup."
+assert_log_count 'minikube:status -p prod' 3
 assert_no_log '^(ssh|kubectl):'
+assert_log_count 'rm -rf' 0
+assert_dir_exists "$ABC"
+
+# A transient status failure is retried once, then cleanup proceeds normally.
+reset_case
+SCENARIO=status-transient
+output=$(run_cleanup 2>&1)
+assert_output_lacks "$output" "Could not determine Minikube profile"
+assert_log_count 'minikube:status -p prod' 2
+assert_output_has "$output" "Removed orphaned $ABC on prod-m02"
+assert_dir_missing "$ABC"
+assert_dir_exists "$DEF"
 
 # Unreachable node is skipped, leaving its directories alone.
 reset_case
