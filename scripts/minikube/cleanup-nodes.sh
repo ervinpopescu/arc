@@ -94,8 +94,9 @@ shell_quote() {
 }
 
 # Runs one command on a node with stdin closed so ssh cannot consume caller input.
+# minikube ssh ends every output line with CRLF; strip it so parsers see plain LF text. pipefail keeps the command's exit status.
 node_run() {
-  timeout "$2" minikube ssh -p "$PROFILE" -n "$1" -- "$3" </dev/null
+  timeout "$2" minikube ssh -p "$PROFILE" -n "$1" -- "$3" </dev/null | tr -d '\r'
 }
 
 is_cleanup_candidate() {

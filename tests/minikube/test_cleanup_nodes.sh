@@ -23,6 +23,31 @@ cat > "$tmpdir/bin/minikube" <<'MOCK'
 set -euo pipefail
 # ssh calls are logged once, with their remote command, below.
 [[ "$1" == ssh ]] || printf 'minikube:%s\n' "$*" >> "$CLEANUP_LOG"
+
+remote_output() {
+  local node=$1 remote_command=$2
+  if [[ "$remote_command" == true ]]; then
+    return 0
+  fi
+  if [[ "$remote_command" == "sudo find "* ]]; then
+    if [[ "$node" != prod-m02 ]]; then
+      return 0
+    fi
+    if [[ -n "${FAKE_FIND_OUTPUT:-}" ]]; then
+      printf '%b' "$FAKE_FIND_OUTPUT"
+      return 0
+    fi
+  fi
+  if [[ "$remote_command" == *"rm -rf"* ]]; then
+    if [[ -n "${FAKE_RM_DELAY:-}" ]]; then
+      sleep "$FAKE_RM_DELAY"
+    fi
+    if [[ -n "${FAKE_RM_FAIL:-}" ]]; then
+      return 1
+    fi
+  fi
+  bash -c "$remote_command"
+}
 if [[ "$1" == status ]]; then
   if [[ "$SCENARIO" == stopped ]]; then
     echo 'host: Stopped'
@@ -55,27 +80,8 @@ if [[ "$1" == ssh ]]; then
   if [[ "$SCENARIO" == unreachable && "$node" == prod-m02 ]]; then
     exit 1
   fi
-  if [[ "$remote_command" == true ]]; then
-    exit 0
-  fi
-  if [[ "$remote_command" == "sudo find "* ]]; then
-    if [[ "$node" != prod-m02 ]]; then
-      exit 0
-    fi
-    if [[ -n "${FAKE_FIND_OUTPUT:-}" ]]; then
-      printf '%b' "$FAKE_FIND_OUTPUT"
-      exit 0
-    fi
-  fi
-  if [[ "$remote_command" == *"rm -rf"* ]]; then
-    if [[ -n "${FAKE_RM_DELAY:-}" ]]; then
-      sleep "$FAKE_RM_DELAY"
-    fi
-    if [[ -n "${FAKE_RM_FAIL:-}" ]]; then
-      exit 1
-    fi
-  fi
-  bash -c "$remote_command"
+  # Real minikube ssh terminates every output line with CRLF; the cleanup script must strip it.
+  remote_output "$node" "$remote_command" | sed 's/$/\r/'
   exit 0
 fi
 echo "Unexpected minikube command: $*" >&2
@@ -208,9 +214,13 @@ OTHER="$HOSTPATH_ROOT/qtile-runners/other-dir"
 POD_HOSTPATH="$HOSTPATH_ROOT/base-runners/hostpath-volume-runner-x-work"
 
 # Orphan detection with PV/PVC/pod protection, min-age, tool-cache, and name pattern.
+# The CRLF-terminated find output must still yield accepted candidates and parsed sizes.
 reset_case
 output=$(run_cleanup 2>&1)
 assert_dir_missing "$ABC"
+assert_output_lacks "$output" "refusing to touch"
+assert_output_lacks "$output" "(0 bytes)"
+assert_no_log 'tool-cache-runnerset'
 assert_dir_exists "$DEF"
 assert_dir_exists "$GHI"
 assert_dir_exists "$JKL"
@@ -393,7 +403,7 @@ assert_dir_exists "$ABC"
 reset_case
 echo '75 1000' > "$DISK_USAGE_FILE"
 output=$(PRUNED_USAGE='65 500' run_cleanup 2>&1)
-assert_output_has "$output" "Pruned unused images on prod: 75% -> 65% used"
+assert_output_has "$output" "Pruned unused images on prod: 75% -> 65% used (512000 bytes freed)."
 assert_log_count 'crictl:rmi --prune' 1
 
 reset_case
