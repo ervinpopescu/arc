@@ -8,7 +8,7 @@ ifneq (,$(wildcard ./.env))
 	export
 endif
 
-.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal install-cleanup uninstall-cleanup deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-audit test-minikube-heal test-minikube-cleanup test-all pre-commit
+.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal install-cleanup uninstall-cleanup deploy-base deploy-qtile deploy-laura-web deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile undeploy-laura-web cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-audit test-minikube-heal test-minikube-cleanup test-all pre-commit
 
 help:
 	@echo "Usage: make [target]"
@@ -24,6 +24,7 @@ help:
 	@echo "  uninstall-cleanup         Disable and remove the Minikube node-cleanup timer"
 	@echo "  deploy-base               Deploy base runner scale set"
 	@echo "  deploy-qtile              Deploy qtile runner scale set"
+	@echo "  deploy-laura-web          Deploy laura-web runner scale set"
 	@echo "  deploy-monitoring         Deploy lightweight Prometheus and metrics-server"
 	@echo "  deploy-vpa-crds           Install VPA CRDs"
 	@echo "  deploy-vpa                Install VPA controllers and RBAC (runner policies applied by deploy scripts)"
@@ -31,6 +32,7 @@ help:
 	@echo "  get-vpa-recommendations   View current VPA resource suggestions"
 	@echo "  undeploy-base             Undeploy base runner scale set"
 	@echo "  undeploy-qtile            Undeploy qtile runner scale set"
+	@echo "  undeploy-laura-web        Undeploy laura-web runner scale set"
 	@echo "  cleanup-base              Force cleanup base-runners namespace"
 	@echo "  cleanup-qtile             Force cleanup qtile-runners namespace"
 	@echo "  cleanup-qtile-tools       Clear persistent data and remove debug pod"
@@ -176,11 +178,17 @@ deploy-qtile: deploy-infra
 	@DEFAULT_MINIKUBE_PROFILE=$$(bash -c 'source $(DEFAULTS); echo $${DEFAULT_MINIKUBE_PROFILE:-prod}') ./scripts/arc/ensure-qtile-tools.sh
 	./scripts/minikube/deploy.sh runners/qtile/defaults.sh
 
+deploy-laura-web: deploy-infra
+	./scripts/minikube/deploy.sh runners/laura-web/defaults.sh
+
 undeploy-base:
 	./scripts/minikube/undeploy.sh runners/base/defaults.sh
 
 undeploy-qtile:
 	./scripts/minikube/undeploy.sh runners/qtile/defaults.sh
+
+undeploy-laura-web:
+	./scripts/minikube/undeploy.sh runners/laura-web/defaults.sh
 
 cleanup-base:
 	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./scripts/minikube/cleanup-ns.sh base-runners'
