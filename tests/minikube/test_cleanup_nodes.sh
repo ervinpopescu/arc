@@ -7,6 +7,8 @@ trap 'rm -rf "$tmpdir"' EXIT
 mkdir -p "$tmpdir/bin" "$tmpdir/runtime" "$tmpdir/fixtures"
 unset DEFAULT_MINIKUBE_PROFILE DRY_RUN FORCE_IMAGE_PRUNE MIN_AGE_MINUTES FAKE_FIND_OUTPUT PRUNED_USAGE
 unset CLEANUP_BATCH_SIZE MAX_CLEANUP_BATCHES CLEANUP_TIME_BUDGET_SECONDS FAKE_RM_DELAY FAKE_RM_FAIL
+unset STATUS_ATTEMPTS STATUS_RETRY_DELAY_SECONDS FAKE_STATUS_FAILURES FAKE_NODES_FAIL FAKE_NODE_NOT_READY
+export STATUS_RETRY_DELAY_SECONDS=0
 export XDG_RUNTIME_DIR="$tmpdir/runtime"
 export CLEANUP_LOG="$tmpdir/log"
 export FIXTURES="$tmpdir/fixtures"
@@ -50,13 +52,16 @@ remote_output() {
 }
 if [[ "$1" == status ]]; then
   status_attempt=$(grep -c '^minikube:status ' "$CLEANUP_LOG")
+  # Real minikube exits 7 with every component stopped when the profile cannot be reached.
+  if [[ "$SCENARIO" == status-error || "$status_attempt" -le "${FAKE_STATUS_FAILURES:-0}" ]]; then
+    echo 'host: Stopped'
+    exit 7
+  fi
   if [[ "$SCENARIO" == stopped ]]; then
     echo 'host: Stopped'
   else
     echo 'host: Running'
   fi
-  [[ "$SCENARIO" == status-error ]] && exit 1
-  [[ "$SCENARIO" == status-transient && "$status_attempt" == 1 ]] && exit 1
   exit 0
 fi
 if [[ "$1" == node && "$2" == list ]]; then
@@ -99,6 +104,16 @@ if [[ "$SCENARIO" == api-down ]]; then
   exit 1
 fi
 case "$*" in
+  '--context prod get nodes -o json')
+    if [[ -n "${FAKE_NODES_FAIL:-}" ]]; then
+      echo 'The connection to the server was refused' >&2
+      exit 1
+    fi
+    if [[ -n "${FAKE_NODE_NOT_READY:-}" ]]; then
+      cat "$FIXTURES/nodes-not-ready.json"
+    else
+      cat "$FIXTURES/nodes.json"
+    fi ;;
   '--context prod get pv -o json') cat "$FIXTURES/pv.json" ;;
   '--context prod get pvc -A -o json') cat "$FIXTURES/pvc.json" ;;
   '--context prod get pods -A -o json') cat "$FIXTURES/pods.json" ;;
@@ -150,6 +165,18 @@ setup_fixture() {
   # Only the fresh dir keeps a recent mtime; everything else is older than the default 6h minimum age.
   find "$HOSTPATH_ROOT" -mindepth 2 -maxdepth 2 -type d ! -name '*fresh*' -exec touch -d '7 hours ago' {} +
 
+  cat > "$FIXTURES/nodes.json" <<'JSON'
+{"items":[
+  {"metadata":{"name":"prod"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+  {"metadata":{"name":"prod-m02"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}
+]}
+JSON
+  cat > "$FIXTURES/nodes-not-ready.json" <<'JSON'
+{"items":[
+  {"metadata":{"name":"prod"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+  {"metadata":{"name":"prod-m02"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}
+]}
+JSON
   cat > "$FIXTURES/pv.json" <<JSON
 {"items":[
   {"metadata":{"name":"pv-ghi"},"spec":{"persistentVolumeReclaimPolicy":"Retain","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-ghi-work"},"claimRef":{"namespace":"qtile-runners","name":"live-claim"}},"status":{"phase":"Bound"}},
@@ -380,30 +407,66 @@ assert_output_has "$output" "Could not list PVs, PVCs, or pods for Minikube prof
 assert_no_log '^ssh:'
 assert_dir_exists "$ABC"
 
-# Stopped cluster and failed status observation skip before any kubectl or ssh call.
+# Stopped cluster skips before any kubectl or ssh call.
 reset_case
 SCENARIO=stopped
 output=$(run_cleanup 2>&1)
 assert_output_has "$output" "Minikube profile 'prod' is not running; skipping node cleanup."
 assert_no_log '^(ssh|kubectl):'
-reset_case
-SCENARIO=status-error
-output=$(run_cleanup 2>&1)
-assert_output_has "$output" "Could not determine Minikube profile 'prod' status (exit 1); skipping node cleanup."
-assert_log_count 'minikube:status -p prod' 3
-assert_no_log '^(ssh|kubectl):'
-assert_log_count 'rm -rf' 0
-assert_dir_exists "$ABC"
 
-# A transient status failure is retried once, then cleanup proceeds normally.
+# Status failures before the last attempt are retried; success on the last attempt needs no fallback.
 reset_case
-SCENARIO=status-transient
-output=$(run_cleanup 2>&1)
+output=$(FAKE_STATUS_FAILURES=3 run_cleanup 2>&1)
+assert_log_count 'minikube:status -p prod' 4
 assert_output_lacks "$output" "Could not determine Minikube profile"
-assert_log_count 'minikube:status -p prod' 2
+assert_output_lacks "$output" "every node is Ready"
 assert_output_has "$output" "Removed orphaned $ABC on prod-m02"
 assert_dir_missing "$ABC"
 assert_dir_exists "$DEF"
+
+# STATUS_ATTEMPTS bounds the retries: one failure with two attempts still recovers.
+reset_case
+output=$(STATUS_ATTEMPTS=2 FAKE_STATUS_FAILURES=1 run_cleanup 2>&1)
+assert_log_count 'minikube:status -p prod' 2
+assert_dir_missing "$ABC"
+
+# Persistent status failure proceeds only when kubectl reports every node Ready.
+reset_case
+SCENARIO=status-error
+output=$(run_cleanup 2>&1)
+assert_log_count 'minikube:status -p prod' 4
+assert_output_has "$output" "Minikube status for 'prod' failed (exit 7) but every node is Ready; continuing with cleanup."
+assert_output_has "$output" "Removed orphaned $ABC on prod-m02"
+assert_dir_missing "$ABC"
+assert_dir_exists "$DEF"
+
+# Persistent status failure with kubectl failing skips before any PV/PVC/pod listing or node call.
+reset_case
+SCENARIO=status-error
+output=$(STATUS_ATTEMPTS=2 FAKE_NODES_FAIL=1 run_cleanup 2>&1)
+assert_output_has "$output" "Could not determine Minikube profile 'prod' status (exit 7) and nodes are not all Ready; skipping node cleanup."
+assert_log_count 'minikube:status -p prod' 2
+assert_log_count 'get nodes' 1
+assert_no_log '^(ssh|kubectl:.*get (pv|pvc|pods))'
+assert_log_count 'rm -rf' 0
+assert_dir_exists "$ABC"
+
+# Persistent status failure with a NotReady node skips with no node call or deletion.
+reset_case
+SCENARIO=status-error
+output=$(FAKE_NODE_NOT_READY=1 run_cleanup 2>&1)
+assert_output_has "$output" "Could not determine Minikube profile 'prod' status (exit 7) and nodes are not all Ready; skipping node cleanup."
+assert_no_log '^ssh:'
+assert_log_count 'rm -rf' 0
+assert_dir_exists "$ABC"
+
+# The fallback proceeds, but an unreachable node is still skipped without deletion.
+reset_case
+output=$(SCENARIO=unreachable FAKE_STATUS_FAILURES=99 run_cleanup 2>&1)
+assert_output_has "$output" "every node is Ready; continuing with cleanup."
+assert_output_has "$output" "Node prod-m02 unreachable, skipping."
+assert_log_count 'ssh:prod-m02:sudo find' 0
+assert_dir_exists "$ABC"
 
 # Unreachable node is skipped, leaving its directories alone.
 reset_case
@@ -414,11 +477,11 @@ assert_log_count 'ssh:prod-m02:sudo find' 0
 assert_dir_exists "$ABC"
 
 # Image prune is gated by the usage threshold. The fake disk is shared by both mock nodes, so
-# prod prunes first (sees 75%) and prod-m02 then sees the post-prune 65% and does not prune.
+# prod prunes first (sees 75%) and prod-m02 then sees the post-prune 55%, under the 60% threshold, and does not prune.
 reset_case
 echo '75 1000' > "$DISK_USAGE_FILE"
-output=$(PRUNED_USAGE='65 500' run_cleanup 2>&1)
-assert_output_has "$output" "Pruned unused images on prod: 75% -> 65% used (512000 bytes freed)."
+output=$(PRUNED_USAGE='55 500' run_cleanup 2>&1)
+assert_output_has "$output" "Pruned unused images on prod: 75% -> 55% used (512000 bytes freed)."
 assert_log_count 'crictl:rmi --prune' 1
 
 reset_case
@@ -428,6 +491,12 @@ assert_log_count 'crictl:rmi --prune' 2
 reset_case
 run_cleanup >/dev/null 2>&1
 assert_log_count 'crictl' 0
+
+# Usage just above the 60% threshold prunes on both nodes.
+reset_case
+echo '61 1000' > "$DISK_USAGE_FILE"
+run_cleanup >/dev/null 2>&1
+assert_log_count 'crictl:rmi --prune' 2
 
 # Still above the high-water mark after prune: warn but succeed.
 reset_case
@@ -471,5 +540,14 @@ run_status=0
 CLEANUP_BATCH_SIZE=0 run_cleanup >/dev/null 2>&1 || run_status=$?
 [[ "$run_status" -eq 1 ]] || fail "A zero batch size must be rejected."
 assert_no_log '^(minikube|kubectl):'
+
+# Invalid status settings are rejected before any action.
+for setting in STATUS_ATTEMPTS=0 STATUS_ATTEMPTS=many STATUS_RETRY_DELAY_SECONDS=-1 STATUS_RETRY_DELAY_SECONDS=1.5; do
+  reset_case
+  run_status=0
+  env "$setting" bash "$repo_root/scripts/minikube/cleanup-nodes.sh" "$repo_root/runners/qtile/defaults.sh" >/dev/null 2>&1 || run_status=$?
+  [[ "$run_status" -eq 1 ]] || fail "Invalid $setting must be rejected (exit $run_status)."
+  assert_no_log '^(minikube|kubectl):'
+done
 
 echo "Minikube node cleanup tests passed."

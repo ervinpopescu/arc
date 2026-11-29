@@ -16,7 +16,7 @@ DRY_RUN="${DRY_RUN:-0}"
 HOSTPATH_ROOT="${HOSTPATH_ROOT:-/mnt/vda1/hostpath-provisioner}"
 DISK_PATH="${DISK_PATH:-/mnt/vda1}"
 MIN_AGE_MINUTES="${MIN_AGE_MINUTES:-360}"
-IMAGE_PRUNE_THRESHOLD_PERCENT="${IMAGE_PRUNE_THRESHOLD_PERCENT:-70}"
+IMAGE_PRUNE_THRESHOLD_PERCENT="${IMAGE_PRUNE_THRESHOLD_PERCENT:-60}"
 DISK_HIGH_WATER_PERCENT="${DISK_HIGH_WATER_PERCENT:-90}"
 FORCE_IMAGE_PRUNE="${FORCE_IMAGE_PRUNE:-0}"
 MINIKUBE_COMMAND_TIMEOUT="${MINIKUBE_COMMAND_TIMEOUT:-30s}"
@@ -26,13 +26,16 @@ NODE_DELETE_TIMEOUT="${NODE_DELETE_TIMEOUT:-15m}"
 CLEANUP_BATCH_SIZE="${CLEANUP_BATCH_SIZE:-25}"
 MAX_CLEANUP_BATCHES="${MAX_CLEANUP_BATCHES:-20}"
 CLEANUP_TIME_BUDGET_SECONDS="${CLEANUP_TIME_BUDGET_SECONDS:-1800}"
+STATUS_ATTEMPTS="${STATUS_ATTEMPTS:-4}"
+STATUS_RETRY_DELAY_SECONDS="${STATUS_RETRY_DELAY_SECONDS:-15}"
 
 # Paths are interpolated into remote shell commands, so they must be plain.
 if [[ ! "$HOSTPATH_ROOT" =~ ^/[A-Za-z0-9._/-]+$ || ! "$DISK_PATH" =~ ^/[A-Za-z0-9._/-]+$ ||
   ! "$MIN_AGE_MINUTES" =~ ^[0-9]+$ || ! "$IMAGE_PRUNE_THRESHOLD_PERCENT" =~ ^[0-9]+$ ||
   ! "$DISK_HIGH_WATER_PERCENT" =~ ^[0-9]+$ || ! "$CLEANUP_BATCH_SIZE" =~ ^[1-9][0-9]*$ ||
-  ! "$MAX_CLEANUP_BATCHES" =~ ^[1-9][0-9]*$ || ! "$CLEANUP_TIME_BUDGET_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
-  echo "ERROR: HOSTPATH_ROOT and DISK_PATH must be plain absolute paths; the MIN_AGE_MINUTES, percent thresholds, and cleanup batch settings must be integers (batch settings at least 1)." >&2
+  ! "$MAX_CLEANUP_BATCHES" =~ ^[1-9][0-9]*$ || ! "$CLEANUP_TIME_BUDGET_SECONDS" =~ ^[1-9][0-9]*$ ||
+  ! "$STATUS_ATTEMPTS" =~ ^[1-9][0-9]*$ || ! "$STATUS_RETRY_DELAY_SECONDS" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: HOSTPATH_ROOT and DISK_PATH must be plain absolute paths; the MIN_AGE_MINUTES, percent thresholds, and status retry delay must be integers; the status attempts and cleanup batch settings must be integers at least 1." >&2
   exit 1
 fi
 run_started_at=$(date +%s)
@@ -41,23 +44,33 @@ if [[ "$DRY_RUN" == 1 ]]; then
   echo "DRY_RUN=1: reporting only; nothing will be removed or pruned."
 fi
 
+# minikube status can fail while the cluster is healthy, so node readiness is the fallback signal.
+all_nodes_ready() {
+  local nodes_json
+  nodes_json=$(timeout "$KUBECTL_COMMAND_TIMEOUT" kubectl --context "$PROFILE" get nodes -o json 2>/dev/null) || return 1
+  jq -e '(.items | length > 0) and all(.items[]; any(.status.conditions[]?; .type == "Ready" and .status == "True"))' <<<"$nodes_json" >/dev/null
+}
+
 status_output=""
 status_result=0
-for attempt in {1..3}; do
+for (( attempt = 1; attempt <= STATUS_ATTEMPTS; attempt++ )); do
   if status_output=$(timeout "$MINIKUBE_COMMAND_TIMEOUT" minikube status -p "$PROFILE" 2>/dev/null); then
     status_result=0
     break
   else
     status_result=$?
   fi
-  (( attempt == 3 )) || sleep 1
+  (( attempt == STATUS_ATTEMPTS )) || sleep "$STATUS_RETRY_DELAY_SECONDS"
 done
-if (( status_result != 0 )); then
-  echo "Could not determine Minikube profile '$PROFILE' status (exit $status_result); skipping node cleanup."
-  exit 0
-fi
-if ! grep -q 'host: Running' <<<"$status_output"; then
-  echo "Minikube profile '$PROFILE' is not running; skipping node cleanup."
+if (( status_result == 0 )); then
+  if ! grep -q 'host: Running' <<<"$status_output"; then
+    echo "Minikube profile '$PROFILE' is not running; skipping node cleanup."
+    exit 0
+  fi
+elif all_nodes_ready; then
+  echo "Minikube status for '$PROFILE' failed (exit $status_result) but every node is Ready; continuing with cleanup."
+else
+  echo "Could not determine Minikube profile '$PROFILE' status (exit $status_result) and nodes are not all Ready; skipping node cleanup."
   exit 0
 fi
 
