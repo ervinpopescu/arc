@@ -116,10 +116,7 @@ also use the profile in their sourced defaults.
 
 ## Rootless Operation
 
-The deployment is fully rootless — no `sudo` is needed for `kubectl`, `minikube`, or `helm`. The only operations that require elevated privileges are:
-
-- Unbound DNS setup (scoped `sudo` inside `scripts/minikube/deploy.sh`)
-- Initial one-time system setup (libvirt group, libvirtd service, firewall backend)
+The deployment is fully rootless — no `sudo` is needed for `kubectl`, `minikube`, or `helm`. The only operation that requires elevated privileges is initial one-time system setup (libvirt group, libvirtd service, firewall backend).
 
 ## Runner Images
 

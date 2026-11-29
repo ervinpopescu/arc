@@ -28,55 +28,6 @@ release_runner_lock() {
   return "$status"
 }
 
-# --- Unbound DNS setup ---
-setup_unbound() {
-  local conf_src
-  conf_src="$(dirname "$0")/configs/unbound.conf"
-  local conf_dst="/etc/unbound/unbound.conf.d/minikube.conf"
-
-  echo "Setting up unbound DNS..."
-
-  if ! command -v unbound &>/dev/null; then
-    echo "   Installing unbound..."
-    sudo pacman -S --noconfirm unbound
-  fi
-
-  if [[ ! -f "$conf_src" ]]; then
-    echo "   Unbound config not found at $conf_src"
-    return 1
-  fi
-
-  sudo mkdir -p /etc/unbound/unbound.conf.d
-
-  if diff -q "$conf_src" "$conf_dst" &>/dev/null; then
-    if systemctl is-active --quiet unbound; then
-      echo "   Unbound already configured and running. Skipping."
-      echo
-      return
-    fi
-  fi
-
-  echo "   Writing unbound config..."
-  sudo cp "$conf_src" "$conf_dst"
-
-  # Ensure the main unbound.conf includes the conf.d directory
-  if ! sudo grep -q "include-toplevel.*unbound.conf.d" /etc/unbound/unbound.conf; then
-    echo 'include-toplevel: "/etc/unbound/unbound.conf.d/*.conf"' | sudo tee -a /etc/unbound/unbound.conf >/dev/null
-  fi
-
-  sudo systemctl enable --now unbound
-  sudo systemctl restart unbound
-
-  # Verify it's listening on the minikube bridge
-  sleep 1
-  if ss -ulnp | grep -q "192.168.49.1:53"; then
-    echo "   Unbound listening on 192.168.49.1:53"
-  else
-    echo "    Unbound may not be listening on 192.168.49.1:53 — check: systemctl status unbound"
-  fi
-  echo
-}
-
 # --- Cluster bootstrap ---
 # Cluster bootstrap is owned by the `ensure-cluster` Make target.  Running
 # `minikube start` here on an already-up cluster triggers minikube's
@@ -135,7 +86,6 @@ ensure_nodes() {
   echo
 }
 
-setup_unbound
 require_cluster_reachable
 ensure_nodes
 # Ensure the worker selector used by the Qtile runner set matches actual
