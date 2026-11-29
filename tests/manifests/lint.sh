@@ -57,6 +57,26 @@ run_lint "Qtile Runner" "runners/qtile/values.runner-set.yaml"
 # Check Laura Web Runner
 run_lint "Laura Web Runner" "runners/laura-web/values.runner-set.yaml"
 
+# Regression check: the minikube hostpath provisioner creates the ephemeral work
+# volume as root:root and ignores fsGroup, so every runner needs a chown init container.
+for values in runners/base/values.runner-set.yaml runners/qtile/values.runner-set.yaml runners/laura-web/values.runner-set.yaml; do
+    python3 - "$values" <<'PY'
+import sys
+import yaml
+
+path = sys.argv[1]
+spec = yaml.safe_load(open(path, encoding="utf-8"))["template"]["spec"]
+work_volumes = [v for v in spec.get("volumes", []) if v["name"] == "work" and "ephemeral" in v]
+fixes = [
+    c for c in spec.get("initContainers", [])
+    if "chown" in c.get("command", [])
+    and {"name": "work", "mountPath": "/home/runner/_work"} in c.get("volumeMounts", [])
+]
+if work_volumes and not fixes:
+    sys.exit(f"{path}: ephemeral work volume has no chown init container")
+PY
+done
+
 # Template check
 echo " Verifying template substitution..."
 helm template base "$CHART_PATH" --values runners/base/values.runner-set.yaml > /dev/null

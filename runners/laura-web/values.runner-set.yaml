@@ -20,8 +20,17 @@ minRunners: 0
 
 template:
   spec:
+    nodeSelector:
+      node-role: worker
     securityContext:
       fsGroup: 123
+    initContainers:
+      - name: fix-work-permissions
+        image: ghcr.io/ervinpopescu/arc-custom-runner:ubuntu-26.04
+        command: ["sudo", "chown", "-R", "1001:123", "/home/runner/_work"]
+        volumeMounts:
+          - name: work
+            mountPath: /home/runner/_work
     containers:
       - name: runner
         image: ghcr.io/ervinpopescu/arc-custom-runner:ubuntu-26.04
