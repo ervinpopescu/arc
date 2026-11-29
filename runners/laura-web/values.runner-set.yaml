@@ -14,7 +14,9 @@ resourceMeta:
     annotations: {}
     name: ""
 
-maxRunners: 4
+# CI is held off aslan (production host) until Laura CI has its own machine.
+# Raise maxRunners to re-enable.
+maxRunners: 0
 
 minRunners: 0
 
