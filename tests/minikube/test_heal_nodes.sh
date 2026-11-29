@@ -9,6 +9,7 @@ export XDG_RUNTIME_DIR="$tmpdir/runtime"
 export HEAL_LOG="$tmpdir/log"
 export SCENARIO=healthy
 export PATH="$tmpdir/bin:$PATH"
+unset DRY_RUN
 printf '' > "$HEAL_LOG"
 
 cat > "$tmpdir/bin/minikube" <<'MOCK'
@@ -291,11 +292,35 @@ run_output=$(run_heal)
 
 reset_case
 export SCENARIO=broken
-DRY_RUN=1 run_heal
+run_output=$(DRY_RUN=1 run_heal)
 if grep -q '^restart:' "$HEAL_LOG" || grep -qE '^kubectl:.*(delete|apply|patch)' "$HEAL_LOG"; then
-  echo "DRY_RUN issued a mutating command." >&2
+  echo "DRY_RUN restarted networkd or mutated Kubernetes for a missing default route." >&2
   exit 1
 fi
+grep -qF 'DRY_RUN: would restart systemd-networkd on prod-m02.' <<<"$run_output" || { echo 'DRY_RUN must report the skipped networkd restart.' >&2; exit 1; }
+
+# Calico is only checked after a repaired route, so DRY_RUN stops at the networkd step here.
+reset_case
+export SCENARIO=calico
+DRY_RUN=1 run_heal
+if grep -q '^restart:' "$HEAL_LOG" || grep -qE '^kubectl:.*(delete|apply|patch)' "$HEAL_LOG"; then
+  echo "DRY_RUN deleted a non-Ready Calico pod." >&2
+  exit 1
+fi
+
+reset_case
+export SCENARIO=stuck
+run_output=$(DRY_RUN=1 run_heal)
+if grep -q '^restart:' "$HEAL_LOG" || grep -qE '^kubectl:.*(delete|apply|patch)' "$HEAL_LOG"; then
+  echo "DRY_RUN mutated Kubernetes or restarted networkd for stuck ContainerCreating pods." >&2
+  exit 1
+fi
+grep -qF 'WARNING: pod qtile-runners/qtile-listener on prod-m02 has FailedCreatePodSandBox events and is over 15 minutes old.' <<<"$run_output" || { echo 'DRY_RUN must still report stuck pods.' >&2; exit 1; }
+
+reset_case
+export SCENARIO=calico
+DRY_RUN=0 run_heal
+[[ $(grep -c '^kubectl:--context prod delete pod -n kube-system calico-prod-m02$' "$HEAL_LOG") -eq 1 ]]
 
 reset_case
 export SCENARIO=healthy SLOW_LIST=1
