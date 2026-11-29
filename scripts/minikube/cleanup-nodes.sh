@@ -23,14 +23,20 @@ MINIKUBE_COMMAND_TIMEOUT="${MINIKUBE_COMMAND_TIMEOUT:-30s}"
 KUBECTL_COMMAND_TIMEOUT="${KUBECTL_COMMAND_TIMEOUT:-30s}"
 NODE_COMMAND_TIMEOUT="${NODE_COMMAND_TIMEOUT:-30s}"
 NODE_DELETE_TIMEOUT="${NODE_DELETE_TIMEOUT:-15m}"
+CLEANUP_BATCH_SIZE="${CLEANUP_BATCH_SIZE:-25}"
+MAX_CLEANUP_BATCHES="${MAX_CLEANUP_BATCHES:-20}"
+CLEANUP_TIME_BUDGET_SECONDS="${CLEANUP_TIME_BUDGET_SECONDS:-1800}"
 
 # Paths are interpolated into remote shell commands, so they must be plain.
 if [[ ! "$HOSTPATH_ROOT" =~ ^/[A-Za-z0-9._/-]+$ || ! "$DISK_PATH" =~ ^/[A-Za-z0-9._/-]+$ ||
   ! "$MIN_AGE_MINUTES" =~ ^[0-9]+$ || ! "$IMAGE_PRUNE_THRESHOLD_PERCENT" =~ ^[0-9]+$ ||
-  ! "$DISK_HIGH_WATER_PERCENT" =~ ^[0-9]+$ ]]; then
-  echo "ERROR: HOSTPATH_ROOT and DISK_PATH must be plain absolute paths; the MIN_AGE_MINUTES and percent thresholds must be integers." >&2
+  ! "$DISK_HIGH_WATER_PERCENT" =~ ^[0-9]+$ || ! "$CLEANUP_BATCH_SIZE" =~ ^[1-9][0-9]*$ ||
+  ! "$MAX_CLEANUP_BATCHES" =~ ^[1-9][0-9]*$ || ! "$CLEANUP_TIME_BUDGET_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: HOSTPATH_ROOT and DISK_PATH must be plain absolute paths; the MIN_AGE_MINUTES, percent thresholds, and cleanup batch settings must be integers (batch settings at least 1)." >&2
   exit 1
 fi
+run_started_at=$(date +%s)
+cleanup_batches=0
 if [[ "$DRY_RUN" == 1 ]]; then
   echo "DRY_RUN=1: reporting only; nothing will be removed or pruned."
 fi
@@ -107,9 +113,53 @@ is_protected() {
   grep -Fqx -e "$1" -e "$2" <<<"$protected_refs"
 }
 
+# Removes one batch of orphaned dirs in a single node call; a failed batch returns 1 and the caller stops this node.
+delete_batch() {
+  local node=$1 batch_index=$2 path size_kb batch_kb=0 quoted_paths du_output disk disk_pct _
+  local -a paths=("${@:3}") quoted=()
+  local -A size_kb_by_path=()
+  for path in "${paths[@]}"; do
+    quoted+=("$(shell_quote "$path")")
+  done
+  quoted_paths="${quoted[*]}"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    if ! du_output=$(node_run "$node" "$NODE_DELETE_TIMEOUT" "sudo du -sk -- $quoted_paths"); then
+      echo "WARNING: could not measure batch $batch_index on $node; stopping runner work dir cleanup on $node." >&2
+      return 1
+    fi
+  elif ! du_output=$(node_run "$node" "$NODE_DELETE_TIMEOUT" "sudo du -sk -- $quoted_paths 2>/dev/null; sudo ionice -c 3 nice -n 19 rm -rf --one-file-system -- $quoted_paths"); then
+    echo "WARNING: batch $batch_index on $node failed; stopping runner work dir cleanup on $node." >&2
+    return 1
+  fi
+  while IFS=$'\t' read -r size_kb path; do
+    size_kb_by_path[$path]=$size_kb
+  done <<<"$du_output"
+  for path in "${paths[@]}"; do
+    size_kb=${size_kb_by_path[$path]:-0}
+    batch_kb=$((batch_kb + size_kb))
+    if [[ "$DRY_RUN" == 1 ]]; then
+      echo "DRY_RUN: would remove orphaned $path on $node ($((size_kb * 1024)) bytes)."
+    else
+      echo "Removed orphaned $path on $node ($((size_kb * 1024)) bytes)."
+    fi
+  done
+  if [[ "$DRY_RUN" == 1 ]]; then
+    echo "DRY_RUN: batch $batch_index on $node would remove ${#paths[@]} orphaned dir(s) ($((batch_kb * 1024)) bytes)."
+    return 0
+  fi
+  echo "Batch $batch_index on $node removed ${#paths[@]} orphaned dir(s) ($((batch_kb * 1024)) bytes)."
+  if ! disk=$(node_disk "$node"); then
+    echo "WARNING: could not read $DISK_PATH usage on $node after batch $batch_index." >&2
+    return 0
+  fi
+  read -r disk_pct _ <<<"$disk"
+  echo "$DISK_PATH on $node is ${disk_pct}% used after batch $batch_index."
+}
+
+# Deletes orphaned dirs on one node in batches, bounded by the per-run batch cap and time budget.
 cleanup_orphaned_dirs() {
-  local node=$1 candidates du_output path rel size_kb total_kb=0 failures=0
-  local -a candidate_paths
+  local node=$1 candidates path rel batch_index=0 batch_start failures=0
+  local -a candidate_paths=() orphan_paths=() batch_paths=()
   if ! candidates=$(node_run "$node" "$NODE_COMMAND_TIMEOUT" "sudo find $(shell_quote "$HOSTPATH_ROOT") -mindepth 2 -maxdepth 2 -type d -name '*-runner-*-work' -mmin +$MIN_AGE_MINUTES"); then
     echo "Could not list runner work dirs on $node; skipping directory cleanup."
     return 1
@@ -126,24 +176,24 @@ cleanup_orphaned_dirs() {
     if is_protected "$rel" "$path"; then
       continue
     fi
-    if ! du_output=$(node_run "$node" "$NODE_DELETE_TIMEOUT" "sudo du -sk $(shell_quote "$path")"); then
-      echo "Could not measure $path on $node; skipping it." >&2
-      failures=1
-      continue
-    fi
-    read -r size_kb _ <<<"$du_output"
-    if [[ "$DRY_RUN" == 1 ]]; then
-      echo "DRY_RUN: would remove orphaned $path on $node ($((size_kb * 1024)) bytes)."
-    elif node_run "$node" "$NODE_DELETE_TIMEOUT" "sudo ionice -c 3 nice -n 19 rm -rf --one-file-system -- $(shell_quote "$path")"; then
-      echo "Removed orphaned $path on $node ($((size_kb * 1024)) bytes)."
-    else
-      echo "ERROR: could not remove $path on $node." >&2
-      failures=1
-      continue
-    fi
-    total_kb=$((total_kb + size_kb))
+    orphan_paths+=("$path")
   done
-  echo "Runner work dir cleanup on $node: $((total_kb * 1024)) bytes."
+  for ((batch_start = 0; batch_start < ${#orphan_paths[@]}; batch_start += CLEANUP_BATCH_SIZE)); do
+    if (( cleanup_batches >= MAX_CLEANUP_BATCHES )); then
+      echo "Batch cap of $MAX_CLEANUP_BATCHES reached; leaving remaining orphaned dirs on $node for the next run."
+      break
+    fi
+    if (( $(date +%s) - run_started_at >= CLEANUP_TIME_BUDGET_SECONDS )); then
+      echo "Time budget of ${CLEANUP_TIME_BUDGET_SECONDS}s reached; leaving remaining orphaned dirs on $node for the next run."
+      break
+    fi
+    cleanup_batches=$((cleanup_batches + 1))
+    batch_index=$((batch_index + 1))
+    batch_paths=("${orphan_paths[@]:batch_start:CLEANUP_BATCH_SIZE}")
+    if ! delete_batch "$node" "$batch_index" "${batch_paths[@]}"; then
+      break
+    fi
+  done
   return "$failures"
 }
 

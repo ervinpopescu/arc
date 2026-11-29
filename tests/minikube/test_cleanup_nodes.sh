@@ -6,6 +6,7 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 mkdir -p "$tmpdir/bin" "$tmpdir/runtime" "$tmpdir/fixtures"
 unset DEFAULT_MINIKUBE_PROFILE DRY_RUN FORCE_IMAGE_PRUNE MIN_AGE_MINUTES FAKE_FIND_OUTPUT PRUNED_USAGE
+unset CLEANUP_BATCH_SIZE MAX_CLEANUP_BATCHES CLEANUP_TIME_BUDGET_SECONDS FAKE_RM_DELAY FAKE_RM_FAIL
 export XDG_RUNTIME_DIR="$tmpdir/runtime"
 export CLEANUP_LOG="$tmpdir/log"
 export FIXTURES="$tmpdir/fixtures"
@@ -64,6 +65,14 @@ if [[ "$1" == ssh ]]; then
     if [[ -n "${FAKE_FIND_OUTPUT:-}" ]]; then
       printf '%b' "$FAKE_FIND_OUTPUT"
       exit 0
+    fi
+  fi
+  if [[ "$remote_command" == *"rm -rf"* ]]; then
+    if [[ -n "${FAKE_RM_DELAY:-}" ]]; then
+      sleep "$FAKE_RM_DELAY"
+    fi
+    if [[ -n "${FAKE_RM_FAIL:-}" ]]; then
+      exit 1
     fi
   fi
   bash -c "$remote_command"
@@ -241,6 +250,93 @@ assert_output_has "$output" "DRY_RUN: would prune unused images on prod-m02 (80%
 assert_log_count 'rm -rf --one-file-system' 0
 assert_log_count 'crictl' 0
 
+# Batching: orphans keep find order, are grouped by CLEANUP_BATCH_SIZE, and protected dirs never reach a batch.
+B1="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-1-work"
+B2="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-2-work"
+B3="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-3-work"
+B4="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-4-work"
+B5="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-5-work"
+BATCH_FIND_OUTPUT="$ABC\n$DEF\n$B1\n$GHI\n$B2\n$MNO\n$B3\n$JKL\n$B4\n$POD_HOSTPATH\n$B5\n"
+add_batch_orphans() {
+  local n dir
+  for n in 1 2 3 4 5; do
+    dir="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-batch-$n-work"
+    mkdir -p "$dir"
+    printf 'cache\n' > "$dir/file"
+    touch -d '7 hours ago' "$dir"
+  done
+}
+assert_not_batched() {
+  if grep '^ssh:prod-m02:sudo du' "$CLEANUP_LOG" | grep -Fq -- "$1"; then
+    fail "Protected dir was sent to a batch: $1"
+  fi
+}
+
+reset_case
+add_batch_orphans
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 run_cleanup 2>&1)
+assert_log_count 'rm -rf --one-file-system' 3
+assert_log_count "rm -rf --one-file-system -- $ABC $B1" 1
+assert_log_count "rm -rf --one-file-system -- $B2 $B3" 1
+assert_log_count "rm -rf --one-file-system -- $B4 $B5" 1
+assert_output_has "$output" "Batch 3 on prod-m02 removed 2 orphaned dir(s)"
+assert_output_has "$output" "$DISK_PATH on prod-m02 is 60% used after batch 3."
+for protected in "$DEF" "$GHI" "$JKL" "$MNO" "$POD_HOSTPATH"; do
+  assert_not_batched "$protected"
+done
+assert_dir_missing "$B5"
+
+# The default batch size sends all six orphans in one node call.
+reset_case
+add_batch_orphans
+FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" run_cleanup >/dev/null 2>&1
+assert_log_count 'rm -rf --one-file-system' 1
+assert_log_count "rm -rf --one-file-system -- $ABC $B1 $B2 $B3 $B4 $B5" 1
+
+# The per-run batch cap defers the rest to the next timer run.
+reset_case
+add_batch_orphans
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 MAX_CLEANUP_BATCHES=2 run_cleanup 2>&1)
+assert_log_count 'rm -rf --one-file-system' 2
+assert_dir_missing "$B3"
+assert_dir_exists "$B4"
+assert_dir_exists "$B5"
+assert_output_has "$output" "Batch cap of 2 reached; leaving remaining orphaned dirs on prod-m02 for the next run."
+
+# A failed batch stops deletion on that node, warns, and does not fail the run or skip later node steps.
+reset_case
+add_batch_orphans
+echo '80 1000' > "$DISK_USAGE_FILE"
+run_status=0
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 FAKE_RM_FAIL=1 run_cleanup 2>&1) || run_status=$?
+[[ "$run_status" -eq 0 ]] || fail "A failed batch must not fail the run (exit $run_status)."
+assert_output_has "$output" "WARNING: batch 1 on prod-m02 failed; stopping runner work dir cleanup on prod-m02."
+assert_log_count 'rm -rf --one-file-system' 1
+for dir in "$ABC" "$B1" "$B2" "$B3" "$B4" "$B5"; do
+  assert_dir_exists "$dir"
+done
+# prod prunes first, then prod-m02 still runs its prune after the failed batch.
+assert_log_count 'crictl:rmi --prune' 2
+
+# The time budget is checked before each batch, so a slow batch ends the run before the next one.
+reset_case
+add_batch_orphans
+output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 CLEANUP_TIME_BUDGET_SECONDS=2 FAKE_RM_DELAY=2.1 run_cleanup 2>&1)
+assert_log_count 'rm -rf --one-file-system' 1
+assert_output_has "$output" "Time budget of 2s reached; leaving remaining orphaned dirs on prod-m02 for the next run."
+assert_dir_exists "$B5"
+
+# Dry run walks the same batches with read-only du calls and removes nothing.
+reset_case
+add_batch_orphans
+output=$(DRY_RUN=1 FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 run_cleanup 2>&1)
+assert_dir_exists "$ABC"
+assert_dir_exists "$B5"
+assert_log_count 'rm -rf --one-file-system' 0
+assert_log_count 'sudo du -sk' 3
+assert_output_has "$output" "DRY_RUN: batch 3 on prod-m02 would remove 2 orphaned dir(s)"
+assert_output_has "$output" "DRY_RUN: would remove orphaned $B5 on prod-m02"
+
 # Path escape: candidates outside the hostpath tree must be refused, not touched.
 reset_case
 run_status=0
@@ -342,6 +438,13 @@ reset_case
 run_status=0
 HOSTPATH_ROOT='/tmp/has space' run_cleanup >/dev/null 2>&1 || run_status=$?
 [[ "$run_status" -eq 1 ]] || fail "Unsafe HOSTPATH_ROOT must be rejected."
+assert_no_log '^(minikube|kubectl):'
+
+# Invalid batch settings are rejected before any action.
+reset_case
+run_status=0
+CLEANUP_BATCH_SIZE=0 run_cleanup >/dev/null 2>&1 || run_status=$?
+[[ "$run_status" -eq 1 ]] || fail "A zero batch size must be rejected."
 assert_no_log '^(minikube|kubectl):'
 
 echo "Minikube node cleanup tests passed."
