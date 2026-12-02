@@ -42,8 +42,8 @@ A systemd service ensures Minikube auto-restarts on failure or OOM.
 
 ARC is the source repository for Kubernetes/Minikube scripts, Helm values and manifests, the Minikube lifecycle script used by the active user `minikube.service`, and the generated user maintenance units installed by `make install-heal` and `make install-cleanup`. It owns the cluster and service requirements, not the host's reverse proxy or general host policy.
 
-- `archnet-cfg` owns installed host Nginx routing and security. Do not add a host-Nginx writer here.
-- `dots` owns host/user policy where it is actually sourced, including the active user `port-fwd-prometheus.service`.
+- `archnet-cfg` owns all `aslan` system-level `/etc` configuration, including installed host Nginx routing and security. Do not add a host-Nginx writer here.
+- `dots` owns user dotfiles and active user units (`minikube.service`, `port-fwd-prometheus.service`).
 - The forwarding contract is the dots-owned `kubectl --namespace=monitoring port-forward svc/prometheus 9092:9090`, exposed on loopback `127.0.0.1:9092` for local consumers. This is read-only validation territory; it does not request a public bind or imply host hardening. Do not conflate it with any disabled legacy archnet system unit.
 
 Make source changes in the actual owner repository/worktree, review and commit them there, then use an approved deployment path. Do not edit live host files directly or reload Nginx from this repository. Root privileges in setup documentation are limited to explicitly scoped prerequisites; they are not a general root-managed configuration sandbox.

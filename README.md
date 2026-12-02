@@ -169,13 +169,13 @@ ARC owns the Kubernetes/Minikube scripts and cluster/service requirements in thi
 
 Host boundaries remain separate:
 
-- **[archnet-cfg](https://github.com/ervinpopescu/archnet-cfg)** owns installed host Nginx routing and security. ARC does not write host Nginx configuration or reload Nginx.
-- **[dots](https://github.com/ervinpopescu/dots)** owns host/user policy where it is actually sourced, including the active user `port-fwd-prometheus.service`.
+- **[archnet-cfg](https://github.com/ervinpopescu/archnet-cfg)** owns all `aslan` system-level `/etc` configuration, including installed host Nginx routing and security. ARC does not write host Nginx configuration or reload Nginx.
+- **[dots](https://github.com/ervinpopescu/dots)** owns user dotfiles and active user units (`minikube.service`, `port-fwd-prometheus.service`).
 - The forwarding contract is `kubectl --namespace=monitoring port-forward svc/prometheus 9092:9090`, available only on loopback at `127.0.0.1:9092` for local consumers. Read-only checks may inspect the installed unit with `systemctl --user cat port-fwd-prometheus.service`; this contract does not imply a public bind or host hardening. It is distinct from any disabled legacy archnet system unit.
 
 Do not make direct live-host edits, reload services, or treat root access in setup prerequisites as a global root configuration sandbox. Deploy only through the approved owner repository and deployment path.
 
 ## Related Repositories
 
-- **[archnet-cfg](https://github.com/ervinpopescu/archnet-cfg)**: Installed host Nginx routing and security policy.
-- **[dots](https://github.com/ervinpopescu/dots)**: Host/user policy and the active user Prometheus forwarding unit.
+- **[archnet-cfg](https://github.com/ervinpopescu/archnet-cfg)**: `aslan` system-level `/etc` configuration, including installed host Nginx routing and security policy.
+- **[dots](https://github.com/ervinpopescu/dots)**: User dotfiles and active user units (`minikube.service`, `port-fwd-prometheus.service`).
