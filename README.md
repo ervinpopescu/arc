@@ -163,6 +163,19 @@ make uninstall-cleanup  # Disable and remove the timer (prompts for confirmation
 
 The script logs each removal with its size and warns when a Released PV with reclaimPolicy Delete needs manual review; it does not delete PV objects.
 
+## Repository-first ownership and exposure boundary
+
+ARC owns the Kubernetes/Minikube scripts and cluster/service requirements in this repository. The active user `minikube.service` runs ARC's `scripts/minikube/start.sh`; `make install-heal` and `make install-cleanup` generate the ARC-owned user maintenance units. Source changes belong in this repository's feature worktree and require review, commit, and an approved deployment.
+
+Host boundaries remain separate:
+
+- **[archnet-cfg](https://github.com/ervinpopescu/archnet-cfg)** owns installed host Nginx routing and security. ARC does not write host Nginx configuration or reload Nginx.
+- **[dots](https://github.com/ervinpopescu/dots)** owns host/user policy where it is actually sourced, including the active user `port-fwd-prometheus.service`.
+- The forwarding contract is `kubectl --namespace=monitoring port-forward svc/prometheus 9092:9090`, available only on loopback at `127.0.0.1:9092` for local consumers. Read-only checks may inspect the installed unit with `systemctl --user cat port-fwd-prometheus.service`; this contract does not imply a public bind or host hardening. It is distinct from any disabled legacy archnet system unit.
+
+Do not make direct live-host edits, reload services, or treat root access in setup prerequisites as a global root configuration sandbox. Deploy only through the approved owner repository and deployment path.
+
 ## Related Repositories
 
-- **[dots](https://github.com/ervinpopescu/dots)**: Host machine and user dotfiles configuration — provides user-level `minikube.service` and `port-fwd-prometheus.service` that integrate with this setup.
+- **[archnet-cfg](https://github.com/ervinpopescu/archnet-cfg)**: Installed host Nginx routing and security policy.
+- **[dots](https://github.com/ervinpopescu/dots)**: Host/user policy and the active user Prometheus forwarding unit.
