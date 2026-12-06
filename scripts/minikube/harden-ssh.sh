@@ -53,5 +53,5 @@ for node in $nodes; do
       echo "PerSourcePenalties no" | sudo tee -a /etc/ssh/sshd_config >/dev/null
       sudo systemctl reload sshd && echo "  disabled and sshd reloaded"
     fi
-  ' || echo "  WARNING: failed to harden $node (may need manual fix)" >&2
+  ' </dev/null || echo "  WARNING: failed to harden $node (may need manual fix)" >&2
 done

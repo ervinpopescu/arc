@@ -581,3 +581,8 @@ chmod +x "$DEPLOY_BIN"/* "$DEPLOY_FIXTURE/scripts/minikube"/*.sh
 )
 
 echo "Audit finding regressions passed."
+
+# minikube ssh forwards stdin; without </dev/null an endless stdin (for example
+# `yes "" | make deploy-*`) never reaches EOF and the script hangs.
+grep -Fq "' </dev/null ||" "$ROOT_DIR/scripts/minikube/harden-ssh.sh"
+grep -Fq 'default 2>/dev/null </dev/null' "$ROOT_DIR/scripts/minikube/deploy.sh"

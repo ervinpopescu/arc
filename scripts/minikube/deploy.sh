@@ -203,7 +203,7 @@ configure_coredns() {
   # Derive the host gateway IP from the minikube profile's network
   local profile="$KUBE_CONTEXT"
   local gateway
-  gateway=$(minikube ssh -p "$profile" -- ip route show default 2>/dev/null | awk '/default/ {print $3; exit}' || true)
+  gateway=$(minikube ssh -p "$profile" -- ip route show default 2>/dev/null </dev/null | awk '/default/ {print $3; exit}' || true)
   if [[ -z "$gateway" ]]; then
     echo "   Could not determine minikube gateway IP. Skipping CoreDNS config."
     echo
