@@ -22,11 +22,13 @@ grep -Fq -- '--version "$ARC_CHART_VERSION"' "$DEPLOY"
 grep -Fq 'readonly ARC_CHART_VERSION="0.14.2"' "$DEPLOY"
 grep -Fq 'if [[ -n "${TOOLCACHE_PVC_YAML:-}" ]]' "$DEPLOY"
 ! grep -Fq 'export TOOLCACHE_PVC_YAML="./runners/base/tool-cache-pvc.yaml"' "$DEPLOY"
-for defaults in base qtile job-applier; do
+for defaults in base qtile job-applier sftp-viewer infotb archnet-cfg; do
   grep -q '^export DEFAULT_RUNNERSET_INSTALLATION_NAME=' "$ROOT_DIR/runners/$defaults/defaults.sh"
 done
-! grep -q 'TOOLCACHE_PVC_YAML' "$ROOT_DIR/runners/job-applier/defaults.sh"
-for defaults in base qtile job-applier; do
+for defaults in job-applier sftp-viewer infotb archnet-cfg; do
+  ! grep -q 'TOOLCACHE_PVC_YAML' "$ROOT_DIR/runners/$defaults/defaults.sh"
+done
+for defaults in base qtile job-applier sftp-viewer infotb archnet-cfg; do
   selected=$(DEFAULT_MINIKUBE_PROFILE=staging bash -c "source '$ROOT_DIR/runners/$defaults/defaults.sh'; printf '%s' \"\$DEFAULT_MINIKUBE_PROFILE\"")
   [[ "$selected" == staging ]]
 done

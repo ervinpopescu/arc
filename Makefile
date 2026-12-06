@@ -8,7 +8,7 @@ ifneq (,$(wildcard ./.env))
 	export
 endif
 
-.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal install-cleanup uninstall-cleanup deploy-base deploy-qtile deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-audit test-minikube-heal test-minikube-cleanup test-all pre-commit
+.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal install-cleanup uninstall-cleanup deploy-base deploy-qtile deploy-sftp-viewer deploy-infotb deploy-archnet-cfg deploy-monitoring deploy-vpa deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile undeploy-sftp-viewer undeploy-infotb undeploy-archnet-cfg cleanup-base cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster test-audit test-minikube-heal test-minikube-cleanup test-all pre-commit
 
 help:
 	@echo "Usage: make [target]"
@@ -24,6 +24,9 @@ help:
 	@echo "  uninstall-cleanup         Disable and remove the Minikube node-cleanup timer"
 	@echo "  deploy-base               Deploy base runner scale set"
 	@echo "  deploy-qtile              Deploy qtile runner scale set"
+	@echo "  deploy-sftp-viewer        Deploy sftp-viewer CI runner scale set (private repo)"
+	@echo "  deploy-infotb             Deploy InfoTB CI runner scale set (private repo)"
+	@echo "  deploy-archnet-cfg        Deploy archnet-cfg CI runner scale set (private repo)"
 	@echo "  deploy-monitoring         Deploy lightweight Prometheus and metrics-server"
 	@echo "  deploy-vpa-crds           Install VPA CRDs"
 	@echo "  deploy-vpa                Install VPA controllers and RBAC (runner policies applied by deploy scripts)"
@@ -176,11 +179,29 @@ deploy-qtile: deploy-infra
 	@DEFAULT_MINIKUBE_PROFILE=$$(bash -c 'source $(DEFAULTS); echo $${DEFAULT_MINIKUBE_PROFILE:-prod}') ./scripts/arc/ensure-qtile-tools.sh
 	./scripts/minikube/deploy.sh runners/qtile/defaults.sh
 
+deploy-sftp-viewer: deploy-infra
+	./scripts/minikube/deploy.sh runners/sftp-viewer/defaults.sh
+
+deploy-infotb: deploy-infra
+	./scripts/minikube/deploy.sh runners/infotb/defaults.sh
+
+deploy-archnet-cfg: deploy-infra
+	./scripts/minikube/deploy.sh runners/archnet-cfg/defaults.sh
+
 undeploy-base:
 	./scripts/minikube/undeploy.sh runners/base/defaults.sh
 
 undeploy-qtile:
 	./scripts/minikube/undeploy.sh runners/qtile/defaults.sh
+
+undeploy-sftp-viewer:
+	./scripts/minikube/undeploy.sh runners/sftp-viewer/defaults.sh
+
+undeploy-infotb:
+	./scripts/minikube/undeploy.sh runners/infotb/defaults.sh
+
+undeploy-archnet-cfg:
+	./scripts/minikube/undeploy.sh runners/archnet-cfg/defaults.sh
 
 cleanup-base:
 	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./scripts/minikube/cleanup-ns.sh base-runners'
