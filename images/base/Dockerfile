@@ -3,9 +3,9 @@
 # --- Stage 1: Builder ---
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-preview-resolute-amd64 AS builder
 
-ARG RUNNER_VERSION="2.338.2"
+ARG RUNNER_VERSION="2.339.1"
 ARG RUNNER_ARCH="x64"
-ARG RUNNER_CONTAINER_HOOKS_VERSION="0.9.0"
+ARG RUNNER_CONTAINER_HOOKS_VERSION="0.9.1"
 
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends curl unzip
