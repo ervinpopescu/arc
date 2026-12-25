@@ -290,11 +290,11 @@ assert_log_count 'rm -rf --one-file-system' 0
 
 # Dry run reports orphan removal and prune intent without deleting or pruning.
 reset_case
-echo '80 1000' > "$DISK_USAGE_FILE"
+echo '85 1000' > "$DISK_USAGE_FILE"
 output=$(DRY_RUN=1 run_cleanup 2>&1)
 assert_dir_exists "$ABC"
 assert_output_has "$output" "DRY_RUN: would remove orphaned $ABC on prod-m02"
-assert_output_has "$output" "DRY_RUN: would prune unused images on prod-m02 (80% used)."
+assert_output_has "$output" "DRY_RUN: would prune unused images on prod-m02 (85% used)."
 assert_log_count 'rm -rf --one-file-system' 0
 assert_log_count 'crictl' 0
 
@@ -354,7 +354,7 @@ assert_output_has "$output" "Batch cap of 2 reached; leaving remaining orphaned 
 # A failed batch stops deletion on that node, warns, and does not fail the run or skip later node steps.
 reset_case
 add_batch_orphans
-echo '80 1000' > "$DISK_USAGE_FILE"
+echo '85 1000' > "$DISK_USAGE_FILE"
 run_status=0
 output=$(FAKE_FIND_OUTPUT="$BATCH_FIND_OUTPUT" CLEANUP_BATCH_SIZE=2 FAKE_RM_FAIL=1 run_cleanup 2>&1) || run_status=$?
 [[ "$run_status" -eq 0 ]] || fail "A failed batch must not fail the run (exit $run_status)."
@@ -486,11 +486,11 @@ assert_log_count 'ssh:prod-m02:sudo find' 0
 assert_dir_exists "$ABC"
 
 # Image prune is gated by the usage threshold. The fake disk is shared by both mock nodes, so
-# prod prunes first (sees 75%) and prod-m02 then sees the post-prune 55%, under the 60% threshold, and does not prune.
+# prod prunes first (sees 85%) and prod-m02 then sees the post-prune 55%, under the 80% threshold, and does not prune.
 reset_case
-echo '75 1000' > "$DISK_USAGE_FILE"
+echo '85 1000' > "$DISK_USAGE_FILE"
 output=$(PRUNED_USAGE='55 500' run_cleanup 2>&1)
-assert_output_has "$output" "Pruned unused images on prod: 75% -> 55% used (512000 bytes freed)."
+assert_output_has "$output" "Pruned unused images on prod: 85% -> 55% used (512000 bytes freed)."
 assert_log_count 'crictl:rmi --prune' 1
 
 reset_case
@@ -501,9 +501,15 @@ reset_case
 run_cleanup >/dev/null 2>&1
 assert_log_count 'crictl' 0
 
-# Usage just above the 60% threshold prunes on both nodes.
+# Usage at 61% stays below the 80% threshold so cached runner images are preserved.
 reset_case
 echo '61 1000' > "$DISK_USAGE_FILE"
+run_cleanup >/dev/null 2>&1
+assert_log_count 'crictl:rmi --prune' 0
+
+# Usage just above the 80% threshold prunes on both nodes.
+reset_case
+echo '81 1000' > "$DISK_USAGE_FILE"
 run_cleanup >/dev/null 2>&1
 assert_log_count 'crictl:rmi --prune' 2
 

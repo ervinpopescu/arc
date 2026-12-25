@@ -304,7 +304,8 @@ import yaml
 
 values, script_path, source, target = sys.argv[1:]
 data = yaml.safe_load(open(values, encoding="utf-8"))
-script = data["template"]["spec"]["initContainers"][1]["args"][0]
+inits = data["template"]["spec"]["initContainers"]
+script = next(c for c in inits if c["name"] == "prepare-tool-cache")["args"][0]
 script = script.replace("/opt/shared-toolcache", source)
 script = script.replace("/opt/hostedtoolcache", target)
 open(script_path, "w", encoding="utf-8").write(script)

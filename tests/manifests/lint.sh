@@ -54,9 +54,9 @@ run_lint "Base Runner" "runners/base/values.runner-set.yaml"
 # Check Qtile Runner
 run_lint "Qtile Runner" "runners/qtile/values.runner-set.yaml"
 
-# Regression check: the minikube hostpath provisioner creates the ephemeral work
-# volume as root:root and ignores fsGroup, so every runner needs a chown init container.
-for values in runners/base/values.runner-set.yaml runners/qtile/values.runner-set.yaml; do
+# Kubernetes hooks share the work claim with job pods. Minikube hostpath
+# ignores fsGroup, so keep the permission fix with the claim.
+for values in runners/*/values.runner-set.yaml; do
     python3 - "$values" <<'PY'
 import sys
 import yaml
@@ -69,8 +69,8 @@ fixes = [
     if "chown" in c.get("command", [])
     and {"name": "work", "mountPath": "/home/runner/_work"} in c.get("volumeMounts", [])
 ]
-if work_volumes and not fixes:
-    sys.exit(f"{path}: ephemeral work volume has no chown init container")
+if not work_volumes or not fixes:
+    sys.exit(f"{path}: Kubernetes hooks require a work claim and chown init container")
 PY
 done
 

@@ -45,23 +45,26 @@ RUN groupadd -g 123 runner-group \
     && echo "%wheel ALL=(ALL:ALL) NOPASSWD:ALL" > /etc/sudoers.d/wheel-nopasswd \
     && chmod 0440 /etc/sudoers.d/wheel-nopasswd
 
+# Install cargo-binstall before runner/hooks so version bumps keep this layer cached
+RUN curl -fL -o cargo-binstall.tgz \
+    "https://github.com/cargo-bins/cargo-binstall/releases/download/v${CARGO_BINSTALL_VERSION}/cargo-binstall-x86_64-unknown-linux-gnu.tgz" \
+    && echo "${CARGO_BINSTALL_SHA256}  cargo-binstall.tgz" | sha256sum --check --status \
+    && tar xzf cargo-binstall.tgz -C /usr/local/bin \
+    && rm cargo-binstall.tgz
+
 WORKDIR /home/runner
 
 RUN curl -fL -o runner.tar.gz \
     "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz" \
     && tar xzf ./runner.tar.gz \
     && rm runner.tar.gz \
-    && curl -fL -o hooks.zip \
+    && chown -R runner:runner-group /home/runner
+
+RUN curl -fL -o hooks.zip \
     "https://github.com/actions/runner-container-hooks/releases/download/v${RUNNER_CONTAINER_HOOKS_VERSION}/actions-runner-hooks-k8s-${RUNNER_CONTAINER_HOOKS_VERSION}.zip" \
     && unzip hooks.zip -d ./k8s \
     && rm hooks.zip \
-    && chown -R runner:runner-group /home/runner
-
-RUN curl -fL -o cargo-binstall.tgz \
-    "https://github.com/cargo-bins/cargo-binstall/releases/download/v${CARGO_BINSTALL_VERSION}/cargo-binstall-x86_64-unknown-linux-gnu.tgz" \
-    && echo "${CARGO_BINSTALL_SHA256}  cargo-binstall.tgz" | sha256sum --check --status \
-    && tar xzf cargo-binstall.tgz -C /usr/local/bin \
-    && rm cargo-binstall.tgz
+    && chown -R runner:runner-group /home/runner/k8s
 
 ENV RUNNER_MANUALLY_TRAP_SIG=1
 ENV ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1

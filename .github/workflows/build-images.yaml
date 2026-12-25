@@ -103,8 +103,13 @@ jobs:
         with:
           context: ./images/base
           load: true
+          # The weekly run must pick up package updates, not cached layers.
+          no-cache: ${{ github.event_name == 'schedule' }}
+          pull: ${{ github.event_name == 'schedule' }}
           tags: ${{ steps.meta-base.outputs.tags }}
           labels: ${{ steps.meta-base.outputs.labels }}
+          build-args: |
+            BUILDKIT_INLINE_CACHE=1
           cache-from: type=registry,ref=${{ env.BASE_IMAGE }}:ubuntu-26.04
           provenance: false
 
@@ -132,8 +137,12 @@ jobs:
         with:
           context: /tmp/qtile-ci-base
           load: true
+          no-cache: ${{ github.event_name == 'schedule' }}
+          pull: ${{ github.event_name == 'schedule' }}
           tags: ${{ steps.meta-qtile-base.outputs.tags }}
           labels: ${{ steps.meta-qtile-base.outputs.labels }}
+          build-args: |
+            BUILDKIT_INLINE_CACHE=1
           cache-from: type=registry,ref=${{ env.QTILE_BASE_IMAGE }}:latest
           provenance: false
 
@@ -153,10 +162,12 @@ jobs:
         with:
           context: ./images/qtile
           load: true
+          no-cache: ${{ github.event_name == 'schedule' }}
           tags: ${{ steps.meta-qtile.outputs.tags }}
           labels: ${{ steps.meta-qtile.outputs.labels }}
           build-args: |
             QTILE_CI_BASE=${{ env.QTILE_BASE_IMAGE }}:latest
+            BUILDKIT_INLINE_CACHE=1
           cache-from: type=registry,ref=${{ env.QTILE_RUNNER_IMAGE }}:fedora-44
           provenance: false
 
