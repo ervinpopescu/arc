@@ -80,22 +80,27 @@ grep -q "Manifests passed linting." "$warning_output"
 # the runner container.
 fixture="$TEMP_DIR/repo"
 assert_values_rejected() {
-    local expression=$1 output="$TEMP_DIR/values-output"
+    local expression=$1 expected=$2 output="$TEMP_DIR/values-output"
     rm -rf "$fixture"
     mkdir -p "$fixture/scripts/minikube"
     cp -r "$ROOT_DIR/runners" "$ROOT_DIR/Makefile" "$fixture/"
     cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$fixture/scripts/minikube/"
     sed -i "$expression" "$fixture/runners/qtile/values.runner-set.yaml"
     if (cd "$fixture" && run_lint warning "$output") ||
-        ! grep -q "Kubernetes hooks require" "$output"; then
+        ! grep -q "$expected" "$output"; then
         cat "$output"
         echo "lint accepted runner values changed by: $expression" >&2
         exit 1
     fi
 }
-assert_values_rejected 's/"1001:123", "/"0:0", "/'
-assert_values_rejected 's|"/home/runner/_work"\]|"/tmp"]|'
+assert_values_rejected 's/"1001:123", "/"0:0", "/' "Kubernetes hooks require"
+assert_values_rejected 's|"/home/runner/_work"\]|"/tmp"]|' "Kubernetes hooks require"
 # The runner container's work mount is the one indented under "containers".
-assert_values_rejected '/^    containers:/,/^    volumes:/{/- name: work$/,+1d}'
+assert_values_rejected '/^    containers:/,/^    volumes:/{/- name: work$/,+1d}' "Kubernetes hooks require"
+assert_values_rejected '/^    initContainers:/,/^    dnsPolicy:/{/ephemeral-storage: "32Mi"/d}' "must set ephemeral-storage requests and limits"
+assert_values_rejected '/^    initContainers:/,/^    dnsPolicy:/{/ephemeral-storage: "128Mi"/d}' "must set ephemeral-storage requests and limits"
+assert_values_rejected '/^    containers:/,/^    volumes:/{/ephemeral-storage: "2Gi"/d}' "must set ephemeral-storage requests and limits"
+assert_values_rejected '/^    containers:/,/^    volumes:/{/ephemeral-storage: "4608Mi"/d}' "must set ephemeral-storage requests and limits"
+assert_values_rejected '/^    volumes:/,/namespaceOverride:/{/sizeLimit:/d}' "must set sizeLimit"
 
 echo "Lint wrapper regression checks passed."

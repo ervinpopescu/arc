@@ -14,7 +14,7 @@ resourceMeta:
     annotations: {}
     name: ""
 
-maxRunners: 8
+maxRunners: 1
 
 # Keep one warm runner ready (350m CPU / 640Mi RAM request on prod-m02)
 # since qtile accounts for the bulk of CI jobs. Set to 0 to reclaim memory.
@@ -30,11 +30,21 @@ template:
       - name: fix-work-permissions
         image: ghcr.io/ervinpopescu/qtile-custom-runner:fedora-44
         command: ["sudo", "chown", "-R", "1001:123", "/home/runner/_work"]
+        resources:
+          requests:
+            ephemeral-storage: "32Mi"
+          limits:
+            ephemeral-storage: "128Mi"
         volumeMounts:
           - name: work
             mountPath: /home/runner/_work
       - name: prepare-tool-cache
         image: ghcr.io/ervinpopescu/qtile-custom-runner:fedora-44
+        resources:
+          requests:
+            ephemeral-storage: "1792Mi"
+          limits:
+            ephemeral-storage: "4Gi"
         command: ["/bin/bash", "-c"]
         args:
           - |
@@ -79,9 +89,11 @@ template:
           requests:
             cpu: "350m"
             memory: "640Mi"
+            ephemeral-storage: "2Gi"
           limits:
             cpu: "2"
             memory: "5.5Gi"
+            ephemeral-storage: "4608Mi"
         env:
           - name: ACTIONS_RUNNER_CONTAINER_HOOKS
             value: /home/runner/k8s/index.js
@@ -121,7 +133,8 @@ template:
                 requests:
                   storage: 1Gi
       - name: tool-cache
-        emptyDir: {}
+        emptyDir:
+          sizeLimit: "4Gi"
       - name: prepared-tool-cache
         persistentVolumeClaim:
           claimName: tool-cache-runnerset
