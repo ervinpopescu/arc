@@ -1,9 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 
-DEFAULTS="${1:-$(dirname "$0")/../../runners/qtile/defaults.sh}"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
+DEFAULTS="${1:-$REPO_ROOT/runners/qtile/defaults.sh}"
 # shellcheck source=/dev/null
 source "$DEFAULTS"
+
+mapfile -t RUNNER_NAMESPACES < <(
+  awk -F'"' '/^namespaceOverride:/ { print $2 }' "$REPO_ROOT"/runners/*/values.runner-set.yaml | sort -u
+)
+if (( ${#RUNNER_NAMESPACES[@]} == 0 )); then
+  echo "ERROR: could not determine runner namespaces from $REPO_ROOT/runners/*/values.runner-set.yaml." >&2
+  exit 1
+fi
 
 export MINIKUBE_HOME="${MINIKUBE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/minikube}"
 
@@ -42,6 +52,7 @@ if [[ ! "$HOSTPATH_ROOT" =~ ^/[A-Za-z0-9._/-]+$ || ! "$DISK_PATH" =~ ^/[A-Za-z0-
 fi
 run_started_at=$(date +%s)
 cleanup_batches=0
+cleanup_incomplete=0
 if [[ "$DRY_RUN" == 1 ]]; then
   echo "DRY_RUN=1: reporting only; nothing will be removed or pruned."
 fi
@@ -76,9 +87,12 @@ else
   exit 0
 fi
 
-# Protection is decided from cluster state, so an unreadable API means no deletions at all.
+# Protection is decided from cluster state, so an unreadable API or empty list means no deletions at all.
 kube_list() {
   timeout "$KUBECTL_COMMAND_TIMEOUT" kubectl --context "$PROFILE" get "$@" -o json 2>/dev/null
+}
+has_items() {
+  [[ -n "$1" ]] && jq -e '(.items | type == "array") and (.items | length > 0)' <<<"$1" >/dev/null 2>&1
 }
 pv_json=""
 pvc_json=""
@@ -87,20 +101,64 @@ if ! pv_json=$(kube_list pv) || ! pvc_json=$(kube_list pvc -A) || ! pod_json=$(k
   echo "Could not list PVs, PVCs, or pods for Minikube profile '$PROFILE'; skipping node cleanup."
   exit 0
 fi
-# Protected refs are hostPath paths (PVs, pods) and "namespace/name" claim keys (PVs, PVCs, pods).
-if ! pv_refs=$(jq -r '.items[] | (.spec.hostPath.path // empty), (if .spec.claimRef then "\(.spec.claimRef.namespace)/\(.spec.claimRef.name)" else empty end)' <<<"$pv_json") ||
-  ! pvc_refs=$(jq -r '.items[] | "\(.metadata.namespace)/\(.metadata.name)"' <<<"$pvc_json") ||
+if ! has_items "$pv_json" || ! has_items "$pvc_json" || ! has_items "$pod_json"; then
+  echo "PV, PVC, or pod list for Minikube profile '$PROFILE' is empty; skipping node cleanup."
+  exit 0
+fi
+# Protect every non-Released PV, every Released Retain PV, every Bound/Pending (or unknown-phase) PVC, and every pod ref.
+if ! pv_refs=$(jq -r '.items[] | select((.status.phase // "") != "Released" or .spec.persistentVolumeReclaimPolicy != "Delete") | (.spec.hostPath.path // empty), (if .spec.claimRef then "\(.spec.claimRef.namespace)/\(.spec.claimRef.name)" else empty end)' <<<"$pv_json") ||
+  ! pvc_refs=$(jq -r '.items[] | select((.status.phase // "") == "" or .status.phase == "Bound" or .status.phase == "Pending") | "\(.metadata.namespace)/\(.metadata.name)"' <<<"$pvc_json") ||
   ! pod_refs=$(jq -r '.items[] as $pod | $pod.spec.volumes[]? | if .persistentVolumeClaim then "\($pod.metadata.namespace)/\(.persistentVolumeClaim.claimName)" elif .hostPath then .hostPath.path else empty end' <<<"$pod_json"); then
   echo "Could not parse PV, PVC, or pod data; cleanup failed." >&2
   exit 1
 fi
 protected_refs="$pv_refs"$'\n'"$pvc_refs"$'\n'"$pod_refs"
 
-released_pvs=$(jq -r '.items[] | select(.status.phase == "Released" and .spec.persistentVolumeReclaimPolicy == "Delete") | .metadata.name' <<<"$pv_json")
-while IFS= read -r pv_name; do
+is_runner_namespace() {
+  local ns=$1 allowed
+  for allowed in "${RUNNER_NAMESPACES[@]}"; do
+    [[ "$ns" == "$allowed" ]] && return 0
+  done
+  return 1
+}
+
+is_runner_work_name() {
+  [[ "$1" == *-runner-*-work && "$1" != tool-cache-runnerset ]]
+}
+
+# Only unprotect and delete Released Delete PVs that are aged runner work claims and unreferenced.
+min_age_cutoff=$(( $(date +%s) - MIN_AGE_MINUTES * 60 ))
+released_delete_pvs=$(jq -r --argjson cutoff "$min_age_cutoff" '
+  def parse_ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+  .items[]
+  | select(.status.phase == "Released" and .spec.persistentVolumeReclaimPolicy == "Delete")
+  | ((.status.lastPhaseTransitionTime // .metadata.creationTimestamp // "") as $ts
+     | [
+         .metadata.name,
+         (.spec.claimRef.namespace // ""),
+         (.spec.claimRef.name // ""),
+         (.spec.hostPath.path // ""),
+         (if $ts != "" and (($ts | parse_ts) <= $cutoff) then "old" else "fresh" end)
+       ] | @tsv)
+' <<<"$pv_json")
+deletable_released_pvs=()
+while IFS=$'\t' read -r pv_name pv_ns pv_claim pv_path pv_age; do
   [[ -n "$pv_name" ]] || continue
-  echo "WARNING: Released PV $pv_name has reclaimPolicy Delete; leaving it and its hostPath data in place for manual review."
-done <<<"$released_pvs"
+  pv_rel=""
+  [[ -n "$pv_ns" && -n "$pv_claim" ]] && pv_rel="$pv_ns/$pv_claim"
+  pv_base=""
+  [[ -n "$pv_path" ]] && pv_base="${pv_path##*/}"
+  if is_runner_namespace "$pv_ns" && is_runner_work_name "$pv_claim" &&
+    { [[ -z "$pv_base" ]] || is_runner_work_name "$pv_base"; } &&
+    [[ "$pv_age" == old ]] &&
+    ! grep -Fqx -e "$pv_rel" -e "$pv_path" <<<"$protected_refs"; then
+    deletable_released_pvs+=("${pv_name}"$'\t'"${pv_rel}")
+  else
+    [[ -n "$pv_path" ]] && protected_refs+=$'\n'"$pv_path"
+    [[ -n "$pv_rel" ]] && protected_refs+=$'\n'"$pv_rel"
+    echo "WARNING: Released PV $pv_name has reclaimPolicy Delete; leaving it and its hostPath data in place for manual review."
+  fi
+done <<<"$released_delete_pvs"
 
 nodes=""
 if nodes=$(timeout "$MINIKUBE_COMMAND_TIMEOUT" minikube node list -p "$PROFILE" 2>/dev/null | awk 'NF { print $1 }'); then
@@ -129,11 +187,19 @@ is_cleanup_candidate() {
   namespace=${BASH_REMATCH[1]}
   name=${BASH_REMATCH[2]}
   [[ "$namespace" != . && "$namespace" != .. ]] || return 1
-  [[ "$name" == *-runner-*-work && "$name" != tool-cache-runnerset ]]
+  is_runner_namespace "$namespace" || return 1
+  is_runner_work_name "$name"
 }
 
 is_protected() {
   grep -Fqx -e "$1" -e "$2" <<<"$protected_refs"
+}
+
+# Refuses symlinks (work dir or parent namespace dir) and any resolved path outside HOSTPATH_ROOT.
+check_batch_safe() {
+  local node=$1 quoted_paths=$2 quoted_root
+  quoted_root=$(shell_quote "$HOSTPATH_ROOT")
+  node_run "$node" "$NODE_COMMAND_TIMEOUT" "sudo sh -c 'root_real=\$(readlink -f -- \"\$1\") || exit 2; shift; for p in \"\$@\"; do if [ -L \"\$p\" ] || [ -L \"\${p%/*}\" ]; then echo \"ERROR: refusing symlink \$p\" >&2; exit 2; fi; if [ ! -d \"\$p\" ]; then continue; fi; p_real=\$(readlink -f -- \"\$p\") || exit 2; case \"\$p_real\" in \"\$root_real\"/*/*) ;; *) echo \"ERROR: path escapes root \$p\" >&2; exit 2 ;; esac; done' _ $quoted_root $quoted_paths"
 }
 
 # Removes one batch of orphaned dirs in a single node call; a failed batch returns 1 and the caller stops this node.
@@ -145,6 +211,10 @@ delete_batch() {
     quoted+=("$(shell_quote "$path")")
   done
   quoted_paths="${quoted[*]}"
+  if ! check_batch_safe "$node" "$quoted_paths"; then
+    echo "WARNING: safety check failed for batch $batch_index on $node; stopping runner work dir cleanup on $node." >&2
+    return 2
+  fi
   if [[ "$DRY_RUN" == 1 ]]; then
     if ! du_output=$(node_run "$node" "$NODE_DELETE_TIMEOUT" "sudo du -sk -- $quoted_paths"); then
       echo "WARNING: could not measure batch $batch_index on $node; stopping runner work dir cleanup on $node." >&2
@@ -203,17 +273,23 @@ cleanup_orphaned_dirs() {
   done
   for ((batch_start = 0; batch_start < ${#orphan_paths[@]}; batch_start += CLEANUP_BATCH_SIZE)); do
     if (( cleanup_batches >= MAX_CLEANUP_BATCHES )); then
+      cleanup_incomplete=1
       echo "Batch cap of $MAX_CLEANUP_BATCHES reached; leaving remaining orphaned dirs on $node for the next run."
       break
     fi
     if (( $(date +%s) - run_started_at >= CLEANUP_TIME_BUDGET_SECONDS )); then
+      cleanup_incomplete=1
       echo "Time budget of ${CLEANUP_TIME_BUDGET_SECONDS}s reached; leaving remaining orphaned dirs on $node for the next run."
       break
     fi
     cleanup_batches=$((cleanup_batches + 1))
     batch_index=$((batch_index + 1))
     batch_paths=("${orphan_paths[@]:batch_start:CLEANUP_BATCH_SIZE}")
-    if ! delete_batch "$node" "$batch_index" "${batch_paths[@]}"; then
+    batch_rc=0
+    delete_batch "$node" "$batch_index" "${batch_paths[@]}" || batch_rc=$?
+    if (( batch_rc != 0 )); then
+      cleanup_incomplete=1
+      (( batch_rc == 2 )) && failures=1
       break
     fi
   done
@@ -266,12 +342,39 @@ warn_if_over_high_water() {
 failures=0
 for node in $nodes; do
   if ! node_run "$node" 15s true >/dev/null 2>&1; then
+    cleanup_incomplete=1
     echo "Node $node unreachable, skipping."
     continue
   fi
-  cleanup_orphaned_dirs "$node" || failures=1
+  if ! cleanup_orphaned_dirs "$node"; then
+    cleanup_incomplete=1
+    failures=1
+  fi
   prune_unused_images "$node" || failures=1
   warn_if_over_high_water "$node" || failures=1
 done
+
+delete_released_pvs() {
+  local entry pv_name pv_rel
+  (( ${#deletable_released_pvs[@]} > 0 )) || return 0
+  if (( cleanup_incomplete != 0 )); then
+    echo "Skipping deletion of ${#deletable_released_pvs[@]} Released PV(s) because node directory cleanup did not finish on every node."
+    return 0
+  fi
+  for entry in "${deletable_released_pvs[@]}"; do
+    IFS=$'\t' read -r pv_name pv_rel <<<"$entry"
+    if [[ "$DRY_RUN" == 1 ]]; then
+      echo "DRY_RUN: would delete Released PV $pv_name ($pv_rel)."
+      continue
+    fi
+    if timeout "$KUBECTL_COMMAND_TIMEOUT" kubectl --context "$PROFILE" delete pv "$pv_name" >/dev/null; then
+      echo "Deleted Released PV $pv_name ($pv_rel)."
+    else
+      echo "WARNING: failed to delete Released PV $pv_name ($pv_rel)." >&2
+      failures=1
+    fi
+  done
+}
+delete_released_pvs
 
 exit "$failures"
