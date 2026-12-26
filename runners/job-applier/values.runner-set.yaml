@@ -14,7 +14,7 @@ resourceMeta:
     annotations: {}
     name: ""
 
-maxRunners: 4
+maxRunners: 2
 
 minRunners: 0
 
@@ -26,6 +26,11 @@ template:
       - name: fix-work-permissions
         image: ghcr.io/ervinpopescu/arc-custom-runner:ubuntu-26.04
         command: ["sudo", "chown", "-R", "1001:123", "/home/runner/_work"]
+        resources:
+          requests:
+            ephemeral-storage: "32Mi"
+          limits:
+            ephemeral-storage: "128Mi"
         volumeMounts:
           - name: work
             mountPath: /home/runner/_work
@@ -43,9 +48,11 @@ template:
           requests:
             cpu: "500m"
             memory: "1Gi"
+            ephemeral-storage: "256Mi"
           limits:
             cpu: "2"
             memory: "4Gi"
+            ephemeral-storage: "1Gi"
         env:
           - name: ACTIONS_RUNNER_CONTAINER_HOOKS
             value: /home/runner/k8s/index.js

@@ -118,6 +118,7 @@ case "$*" in
   '--context prod get pv -o json') cat "$FIXTURES/pv.json" ;;
   '--context prod get pvc -A -o json') cat "$FIXTURES/pvc.json" ;;
   '--context prod get pods -A -o json') cat "$FIXTURES/pods.json" ;;
+  '--context prod delete pv '*) exit 0 ;;
   *) echo "Unexpected kubectl command: $*" >&2; exit 1 ;;
 esac
 MOCK
@@ -147,14 +148,20 @@ MOCK
 chmod +x "$tmpdir/bin/minikube" "$tmpdir/bin/kubectl" "$tmpdir/bin/df" "$tmpdir/bin/crictl" "$tmpdir/bin/sudo"
 
 setup_fixture() {
-  rm -rf "$HOSTPATH_ROOT" "$DISK_PATH" "$tmpdir/outside-runner-z-work" "$tmpdir/x-runner-evil-work"
+  rm -rf "$HOSTPATH_ROOT" "$DISK_PATH" "$tmpdir/outside-runner-z-work" "$tmpdir/x-runner-evil-work" "$tmpdir/sym-target"
   mkdir -p "$HOSTPATH_ROOT/qtile-runners" "$HOSTPATH_ROOT/base-runners" "$DISK_PATH" \
-    "$tmpdir/outside-runner-z-work" "$tmpdir/x-runner-evil-work"
+    "$tmpdir/outside-runner-z-work" "$tmpdir/x-runner-evil-work" "$tmpdir/sym-target"
+  printf 'keep\n' > "$tmpdir/sym-target/file"
   local dir
   for dir in qtile-runners/arc-qtile-runner-abc-work \
     qtile-runners/arc-qtile-runner-def-work \
+    qtile-runners/arc-qtile-runner-pend-work \
     qtile-runners/arc-qtile-runner-ghi-work \
     qtile-runners/arc-qtile-runner-jkl-work \
+    qtile-runners/arc-qtile-runner-rel-old-work \
+    qtile-runners/arc-qtile-runner-rel-fresh-work \
+    qtile-runners/arc-qtile-runner-rel-retain-work \
+    qtile-runners/arc-qtile-runner-pv-pend-work \
     qtile-runners/arc-qtile-runner-mno-work \
     qtile-runners/arc-qtile-runner-fresh-work \
     qtile-runners/tool-cache-runnerset \
@@ -163,8 +170,10 @@ setup_fixture() {
     mkdir -p "$HOSTPATH_ROOT/$dir"
     printf 'cache\n' > "$HOSTPATH_ROOT/$dir/file"
   done
-  # Only the fresh dir keeps a recent mtime; everything else is older than the default 6h minimum age.
+  # Only the fresh dirs keep a recent mtime; everything else is older than the default 6h minimum age.
   find "$HOSTPATH_ROOT" -mindepth 2 -maxdepth 2 -type d ! -name '*fresh*' -exec touch -d '7 hours ago' {} +
+  OLD_TS=$(date -u -d '8 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+  FRESH_TS=$(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
 
   cat > "$FIXTURES/nodes.json" <<'JSON'
 {"items":[
@@ -180,12 +189,19 @@ JSON
 JSON
   cat > "$FIXTURES/pv.json" <<JSON
 {"items":[
-  {"metadata":{"name":"pv-ghi"},"spec":{"persistentVolumeReclaimPolicy":"Retain","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-ghi-work"},"claimRef":{"namespace":"qtile-runners","name":"live-claim"}},"status":{"phase":"Bound"}},
-  {"metadata":{"name":"pv-jkl"},"spec":{"persistentVolumeReclaimPolicy":"Delete","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-jkl-work"},"claimRef":{"namespace":"qtile-runners","name":"old-claim"}},"status":{"phase":"Released"}}
+  {"metadata":{"name":"pv-ghi","creationTimestamp":"$OLD_TS"},"spec":{"persistentVolumeReclaimPolicy":"Retain","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-ghi-work"},"claimRef":{"namespace":"qtile-runners","name":"live-claim"}},"status":{"phase":"Bound"}},
+  {"metadata":{"name":"pv-pend","creationTimestamp":"$OLD_TS"},"spec":{"persistentVolumeReclaimPolicy":"Delete","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-pv-pend-work"},"claimRef":{"namespace":"qtile-runners","name":"arc-qtile-runner-pv-pend-work"}},"status":{"phase":"Pending"}},
+  {"metadata":{"name":"pv-jkl","creationTimestamp":"$OLD_TS"},"spec":{"persistentVolumeReclaimPolicy":"Delete","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-jkl-work"},"claimRef":{"namespace":"qtile-runners","name":"old-claim"}},"status":{"phase":"Released","lastPhaseTransitionTime":"$OLD_TS"}},
+  {"metadata":{"name":"pv-rel-old","creationTimestamp":"$OLD_TS"},"spec":{"persistentVolumeReclaimPolicy":"Delete","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-rel-old-work"},"claimRef":{"namespace":"qtile-runners","name":"arc-qtile-runner-rel-old-work"}},"status":{"phase":"Released","lastPhaseTransitionTime":"$OLD_TS"}},
+  {"metadata":{"name":"pv-rel-fresh","creationTimestamp":"$FRESH_TS"},"spec":{"persistentVolumeReclaimPolicy":"Delete","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-rel-fresh-work"},"claimRef":{"namespace":"qtile-runners","name":"arc-qtile-runner-rel-fresh-work"}},"status":{"phase":"Released","lastPhaseTransitionTime":"$FRESH_TS"}},
+  {"metadata":{"name":"pv-rel-retain","creationTimestamp":"$OLD_TS"},"spec":{"persistentVolumeReclaimPolicy":"Retain","hostPath":{"path":"$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-rel-retain-work"},"claimRef":{"namespace":"qtile-runners","name":"arc-qtile-runner-rel-retain-work"}},"status":{"phase":"Released","lastPhaseTransitionTime":"$OLD_TS"}}
 ]}
 JSON
   cat > "$FIXTURES/pvc.json" <<'JSON'
-{"items":[{"metadata":{"namespace":"qtile-runners","name":"arc-qtile-runner-def-work"}}]}
+{"items":[
+  {"metadata":{"namespace":"qtile-runners","name":"arc-qtile-runner-def-work"},"status":{"phase":"Bound"}},
+  {"metadata":{"namespace":"qtile-runners","name":"arc-qtile-runner-pend-work"},"status":{"phase":"Pending"}}
+]}
 JSON
   cat > "$FIXTURES/pods.json" <<JSON
 {"items":[
@@ -235,12 +251,18 @@ assert_no_log() {
 
 ABC="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-abc-work"
 DEF="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-def-work"
+PEND="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-pend-work"
 GHI="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-ghi-work"
+PV_PEND="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-pv-pend-work"
 JKL="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-jkl-work"
+REL_OLD="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-rel-old-work"
+REL_FRESH="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-rel-fresh-work"
+REL_RETAIN="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-rel-retain-work"
 MNO="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-mno-work"
 FRESH="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-fresh-work"
 TOOL_CACHE="$HOSTPATH_ROOT/qtile-runners/tool-cache-runnerset"
 OTHER="$HOSTPATH_ROOT/qtile-runners/other-dir"
+OTHER_NS="$HOSTPATH_ROOT/other-runners/arc-other-runner-xyz-work"
 POD_HOSTPATH="$HOSTPATH_ROOT/base-runners/hostpath-volume-runner-x-work"
 
 # The timers run without MINIKUBE_HOME; the script must default it like start.sh and keep an explicit value.
@@ -251,51 +273,83 @@ reset_case
 MINIKUBE_HOME="$tmpdir/custom-minikube" bash "$repo_root/scripts/minikube/cleanup-nodes.sh" "$repo_root/runners/qtile/defaults.sh" >/dev/null 2>&1
 grep -qxF "minikube-home:$tmpdir/custom-minikube" "$CLEANUP_LOG" || fail 'Cleanup must keep a pre-set MINIKUBE_HOME.'
 
-# Orphan detection with PV/PVC/pod protection, min-age, tool-cache, and name pattern.
+# Non-runner namespace dirs are refused and prevent Released PV deletion.
+reset_case
+mkdir -p "$HOSTPATH_ROOT/other-runners/arc-other-runner-xyz-work"
+printf 'cache\n' > "$HOSTPATH_ROOT/other-runners/arc-other-runner-xyz-work/file"
+touch -d '7 hours ago' "$HOSTPATH_ROOT/other-runners/arc-other-runner-xyz-work"
+run_status=0
+output=$(run_cleanup 2>&1) || run_status=$?
+[[ "$run_status" -eq 1 ]] || fail "Non-runner namespace dir must fail the run (exit $run_status)."
+assert_dir_exists "$OTHER_NS"
+assert_output_has "$output" "ERROR: refusing to touch '$OTHER_NS' on prod-m02"
+assert_no_log 'delete pv'
+
+# Orphan detection with PV/PVC/pod protection, Released Delete cleanup, min-age, tool-cache, and name pattern.
 # The CRLF-terminated find output must still yield accepted candidates and parsed sizes.
 reset_case
 output=$(run_cleanup 2>&1)
 assert_dir_missing "$ABC"
+assert_dir_missing "$REL_OLD"
 assert_output_lacks "$output" "refusing to touch"
 assert_output_lacks "$output" "(0 bytes)"
 assert_no_log 'tool-cache-runnerset'
 assert_dir_exists "$DEF"
+assert_dir_exists "$PEND"
 assert_dir_exists "$GHI"
+assert_dir_exists "$PV_PEND"
 assert_dir_exists "$JKL"
+assert_dir_exists "$REL_FRESH"
+assert_dir_exists "$REL_RETAIN"
 assert_dir_exists "$MNO"
 assert_dir_exists "$POD_HOSTPATH"
 assert_dir_exists "$FRESH"
 assert_dir_exists "$TOOL_CACHE"
 assert_dir_exists "$OTHER"
 assert_log_count 'rm -rf --one-file-system' 1
-assert_log_count "rm -rf --one-file-system -- $ABC" 1
+grep -F 'rm -rf --one-file-system -- ' "$CLEANUP_LOG" | grep -Fq -- "$ABC" || fail "Expected $ABC in rm -rf command."
+grep -F 'rm -rf --one-file-system -- ' "$CLEANUP_LOG" | grep -Fq -- "$REL_OLD" || fail "Expected $REL_OLD in rm -rf command."
 assert_output_has "$output" "Removed orphaned $ABC on prod-m02"
+assert_output_has "$output" "Removed orphaned $REL_OLD on prod-m02"
 assert_output_has "$output" "WARNING: Released PV pv-jkl has reclaimPolicy Delete; leaving it and its hostPath data in place for manual review."
+assert_output_has "$output" "WARNING: Released PV pv-rel-fresh has reclaimPolicy Delete; leaving it and its hostPath data in place for manual review."
+assert_log_count 'kubectl:--context prod delete pv pv-rel-old' 1
+assert_no_log 'delete pv (pv-jkl|pv-rel-fresh|pv-rel-retain|pv-ghi|pv-pend)'
+assert_output_has "$output" "Deleted Released PV pv-rel-old (qtile-runners/arc-qtile-runner-rel-old-work)."
 assert_no_log '^ssh:.*crictl'
 
-# A second run is a no-op.
+# A second run is a no-op (simulate pv-rel-old already deleted).
 reset_case
 run_cleanup >/dev/null 2>&1
+jq '.items |= map(select(.metadata.name != "pv-rel-old"))' "$FIXTURES/pv.json" > "$FIXTURES/pv-after.json"
+mv "$FIXTURES/pv-after.json" "$FIXTURES/pv.json"
 : > "$CLEANUP_LOG"
 output=$(run_cleanup 2>&1)
 assert_dir_exists "$DEF"
 assert_output_lacks "$output" "Removed orphaned"
 assert_log_count 'rm -rf --one-file-system' 0
+assert_no_log 'delete pv'
 
-# Min-age: a huge minimum age keeps even the orphan.
+# Min-age: a huge minimum age keeps even the orphan and the Released PV.
 reset_case
 MIN_AGE_MINUTES=100000 run_cleanup >/dev/null 2>&1
 assert_dir_exists "$ABC"
+assert_dir_exists "$REL_OLD"
 assert_log_count 'rm -rf --one-file-system' 0
+assert_no_log 'delete pv'
 
-# Dry run reports orphan removal and prune intent without deleting or pruning.
+# Dry run reports orphan removal, Released PV deletion, and prune intent without deleting or pruning.
 reset_case
 echo '80 1000' > "$DISK_USAGE_FILE"
 output=$(DRY_RUN=1 run_cleanup 2>&1)
 assert_dir_exists "$ABC"
+assert_dir_exists "$REL_OLD"
 assert_output_has "$output" "DRY_RUN: would remove orphaned $ABC on prod-m02"
+assert_output_has "$output" "DRY_RUN: would remove orphaned $REL_OLD on prod-m02"
+assert_output_has "$output" "DRY_RUN: would delete Released PV pv-rel-old (qtile-runners/arc-qtile-runner-rel-old-work)."
 assert_output_has "$output" "DRY_RUN: would prune unused images on prod-m02 (80% used)."
 assert_log_count 'rm -rf --one-file-system' 0
+assert_no_log 'delete pv'
 assert_log_count 'crictl' 0
 
 # Batching: orphans keep find order, are grouped by CLEANUP_BATCH_SIZE, and protected dirs never reach a batch.
@@ -395,7 +449,41 @@ assert_output_has "$output" "ERROR: refusing to touch '$tmpdir/outside-runner-z-
 assert_dir_exists "$tmpdir/x-runner-evil-work"
 assert_dir_exists "$tmpdir/outside-runner-z-work"
 assert_log_count 'rm -rf --one-file-system' 0
+assert_no_log 'delete pv'
 assert_dir_exists "$ABC"
+
+# Symlink work dir: refused before du/rm and must not touch the symlink target or delete Released PVs.
+reset_case
+SYM="$HOSTPATH_ROOT/qtile-runners/arc-qtile-runner-sym-work"
+ln -s "$tmpdir/sym-target" "$SYM"
+run_status=0
+output=$(FAKE_FIND_OUTPUT="$SYM\n" run_cleanup 2>&1) || run_status=$?
+[[ "$run_status" -eq 1 ]] || fail "Symlink candidate must fail the run (exit $run_status)."
+assert_output_has "$output" "ERROR: refusing symlink $SYM"
+assert_dir_exists "$tmpdir/sym-target"
+[[ -f "$tmpdir/sym-target/file" ]] || fail "Symlink target contents must remain intact."
+assert_log_count 'rm -rf --one-file-system' 0
+assert_no_log 'delete pv'
+
+# Empty kubectl list (pv, pvc, or pods): stop with no node calls and no deletions.
+for empty_file in pv.json pvc.json pods.json; do
+  reset_case
+  echo '{"items":[]}' > "$FIXTURES/$empty_file"
+  output=$(run_cleanup 2>&1)
+  assert_output_has "$output" "PV, PVC, or pod list for Minikube profile 'prod' is empty; skipping node cleanup."
+  assert_no_log '^ssh:'
+  assert_no_log 'delete pv'
+  assert_dir_exists "$ABC"
+done
+
+# Unreachable node skips Released PV deletion so no PV is lost before its node dirs are checked.
+reset_case
+SCENARIO=unreachable
+output=$(run_cleanup 2>&1)
+assert_output_has "$output" "Node prod-m02 unreachable, skipping."
+assert_output_has "$output" "Skipping deletion of 1 Released PV(s)"
+assert_no_log 'delete pv'
+assert_dir_exists "$REL_OLD"
 
 # Names outside the runner work dir pattern, including the shared tool cache, are never removed.
 reset_case
