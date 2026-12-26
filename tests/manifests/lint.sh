@@ -64,13 +64,18 @@ import yaml
 path = sys.argv[1]
 spec = yaml.safe_load(open(path, encoding="utf-8"))["template"]["spec"]
 work_volumes = [v for v in spec.get("volumes", []) if v["name"] == "work" and "ephemeral" in v]
+mount = {"name": "work", "mountPath": "/home/runner/_work"}
+chown = ["sudo", "chown", "-R", "1001:123", "/home/runner/_work"]
 fixes = [
     c for c in spec.get("initContainers", [])
-    if "chown" in c.get("command", [])
-    and {"name": "work", "mountPath": "/home/runner/_work"} in c.get("volumeMounts", [])
+    if c.get("command") == chown and mount in c.get("volumeMounts", [])
 ]
-if not work_volumes or not fixes:
-    sys.exit(f"{path}: Kubernetes hooks require a work claim and chown init container")
+mounted = any(
+    c["name"] == "runner" and mount in c.get("volumeMounts", [])
+    for c in spec["containers"]
+)
+if not work_volumes or not fixes or not mounted:
+    sys.exit(f"{path}: Kubernetes hooks require a work claim, a 1001:123 chown init container, and a runner work mount")
 PY
 done
 
