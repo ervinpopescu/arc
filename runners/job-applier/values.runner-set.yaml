@@ -14,7 +14,7 @@ resourceMeta:
     annotations: {}
     name: ""
 
-maxRunners: 1
+maxRunners: 2
 
 minRunners: 0
 

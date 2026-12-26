@@ -14,7 +14,7 @@ resourceMeta:
     annotations: {}
     name: ""
 
-maxRunners: 1
+maxRunners: 3
 
 # Keep one warm runner ready (350m CPU / 640Mi RAM request on prod-m02)
 # since qtile accounts for the bulk of CI jobs. Set to 0 to reclaim memory.
