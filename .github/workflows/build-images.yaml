@@ -58,6 +58,9 @@ jobs:
       - name: Run audit regressions
         run: make test-audit
 
+      - name: Run node cleanup regressions
+        run: make test-minikube-cleanup
+
   build-and-test:
     name: Build and Test Images
     needs: lint
