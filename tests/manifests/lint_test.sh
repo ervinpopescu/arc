@@ -76,4 +76,26 @@ if grep -q "cannot overwrite table with non table for githubConfigSecret" "$warn
 fi
 grep -q "Manifests passed linting." "$warning_output"
 
+# Each runner set must chown the work claim to the runner user and mount it in
+# the runner container.
+fixture="$TEMP_DIR/repo"
+assert_values_rejected() {
+    local expression=$1 output="$TEMP_DIR/values-output"
+    rm -rf "$fixture"
+    mkdir -p "$fixture/scripts/minikube"
+    cp -r "$ROOT_DIR/runners" "$ROOT_DIR/Makefile" "$fixture/"
+    cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$fixture/scripts/minikube/"
+    sed -i "$expression" "$fixture/runners/qtile/values.runner-set.yaml"
+    if (cd "$fixture" && run_lint warning "$output") ||
+        ! grep -q "Kubernetes hooks require" "$output"; then
+        cat "$output"
+        echo "lint accepted runner values changed by: $expression" >&2
+        exit 1
+    fi
+}
+assert_values_rejected 's/"1001:123", "/"0:0", "/'
+assert_values_rejected 's|"/home/runner/_work"\]|"/tmp"]|'
+# The runner container's work mount is the one indented under "containers".
+assert_values_rejected '/^    containers:/,/^    volumes:/{/- name: work$/,+1d}'
+
 echo "Lint wrapper regression checks passed."

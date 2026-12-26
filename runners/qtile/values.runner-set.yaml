@@ -16,7 +16,9 @@ resourceMeta:
 
 maxRunners: 8
 
-minRunners: 0
+# Keep one warm runner ready (350m CPU / 640Mi RAM request on prod-m02)
+# since qtile accounts for the bulk of CI jobs. Set to 0 to reclaim memory.
+minRunners: 1
 
 template:
   spec:

@@ -497,7 +497,9 @@ reset_case
 FORCE_IMAGE_PRUNE=1 run_cleanup >/dev/null 2>&1
 assert_log_count 'crictl:rmi --prune' 2
 
+# Usage at exactly the threshold does not prune.
 reset_case
+echo '60 1000' > "$DISK_USAGE_FILE"
 run_cleanup >/dev/null 2>&1
 assert_log_count 'crictl' 0
 

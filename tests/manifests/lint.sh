@@ -54,9 +54,9 @@ run_lint "Base Runner" "runners/base/values.runner-set.yaml"
 # Check Qtile Runner
 run_lint "Qtile Runner" "runners/qtile/values.runner-set.yaml"
 
-# Regression check: the minikube hostpath provisioner creates the ephemeral work
-# volume as root:root and ignores fsGroup, so every runner needs a chown init container.
-for values in runners/base/values.runner-set.yaml runners/qtile/values.runner-set.yaml; do
+# Kubernetes hooks share the work claim with job pods. Minikube hostpath
+# ignores fsGroup, so keep the permission fix with the claim.
+for values in runners/*/values.runner-set.yaml; do
     python3 - "$values" <<'PY'
 import sys
 import yaml
@@ -64,13 +64,18 @@ import yaml
 path = sys.argv[1]
 spec = yaml.safe_load(open(path, encoding="utf-8"))["template"]["spec"]
 work_volumes = [v for v in spec.get("volumes", []) if v["name"] == "work" and "ephemeral" in v]
+mount = {"name": "work", "mountPath": "/home/runner/_work"}
+chown = ["sudo", "chown", "-R", "1001:123", "/home/runner/_work"]
 fixes = [
     c for c in spec.get("initContainers", [])
-    if "chown" in c.get("command", [])
-    and {"name": "work", "mountPath": "/home/runner/_work"} in c.get("volumeMounts", [])
+    if c.get("command") == chown and mount in c.get("volumeMounts", [])
 ]
-if work_volumes and not fixes:
-    sys.exit(f"{path}: ephemeral work volume has no chown init container")
+mounted = any(
+    c["name"] == "runner" and mount in c.get("volumeMounts", [])
+    for c in spec["containers"]
+)
+if not work_volumes or not fixes or not mounted:
+    sys.exit(f"{path}: Kubernetes hooks require a work claim, a 1001:123 chown init container, and a runner work mount")
 PY
 done
 

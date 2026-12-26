@@ -304,7 +304,8 @@ import yaml
 
 values, script_path, source, target = sys.argv[1:]
 data = yaml.safe_load(open(values, encoding="utf-8"))
-script = data["template"]["spec"]["initContainers"][1]["args"][0]
+inits = data["template"]["spec"]["initContainers"]
+script = next(c for c in inits if c["name"] == "prepare-tool-cache")["args"][0]
 script = script.replace("/opt/shared-toolcache", source)
 script = script.replace("/opt/hostedtoolcache", target)
 open(script_path, "w", encoding="utf-8").write(script)
@@ -586,3 +587,23 @@ echo "Audit finding regressions passed."
 # `yes "" | make deploy-*`) never reaches EOF and the script hangs.
 grep -Fq "' </dev/null ||" "$ROOT_DIR/scripts/minikube/harden-ssh.sh"
 grep -Fq 'default 2>/dev/null </dev/null' "$ROOT_DIR/scripts/minikube/deploy.sh"
+
+# Docker passes every ARG in scope to each later RUN, so a new value rebuilds
+# them all. No RUN may sit between a qtile ARG and the first RUN that uses it.
+python3 - "$ROOT_DIR/images/qtile/Dockerfile" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+text = re.sub(r"(?m)^\s*#.*\n", "", text).replace("\\\n", " ")
+stage = text[re.search(r"(?m)^FROM ", text).start():].splitlines()
+for index, line in enumerate(stage):
+    declared = re.match(r"ARG (\w+)", line)
+    if not declared:
+        continue
+    for later in stage[index + 1:]:
+        if later.startswith("RUN "):
+            if "${%s}" % declared[1] not in later:
+                sys.exit(f"ARG {declared[1]} is declared before a RUN that does not use it")
+            break
+PY
