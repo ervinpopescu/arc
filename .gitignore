@@ -2,3 +2,5 @@
 .env.local
 *.sh.local
 .worktrees
+__pycache__/
+*.pyc
