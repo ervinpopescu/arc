@@ -153,7 +153,7 @@ The root trigger for the guest networkd failure has not been determined. The exi
 
 ## Node disk cleanup
 
-The cleanup timer runs every 30 minutes on every Minikube node. It removes runner work dirs under `/mnt/vda1/hostpath-provisioner/<namespace>/` that match `*-runner-*-work`, are older than six hours, and have no PV, PVC, or pod reference. Each run deletes in batches of 25 dirs (`CLEANUP_BATCH_SIZE`), capped at 20 batches and 30 minutes (`MAX_CLEANUP_BATCHES`, `CLEANUP_TIME_BUDGET_SECONDS`); leftovers are picked up by the next run. It prunes unused images only when `/mnt/vda1` is above 60%, and never touches the shared tool cache or kubelet/containerd.
+The cleanup timer runs every 30 minutes on every Minikube node. It deletes only leaked CI runner work dirs and Released `k8s.io/minikube-hostpath` Delete PVs in configured runner namespaces whose names match `<set>-<5char>-runner-<5char>-work`, have no matching pod, PVC, or hostPath reference, and are older than 24 hours (`MIN_AGE_MINUTES`, default `1440`; Released PVs use `status.lastPhaseTransitionTime` and also require an old folder on disk). For qualifying Released PVs, it deletes the PV object first using `uid` and `resourceVersion` preconditions, then removes the folder relative to the entered namespace directory. Each run deletes in batches of 25 dirs (`CLEANUP_BATCH_SIZE`), capped at 20 batches and 30 minutes (`MAX_CLEANUP_BATCHES`, `CLEANUP_TIME_BUDGET_SECONDS`); leftovers wait for the next run. It prunes unused images only when `/mnt/vda1` is above 60%, and never touches CSI volumes, the shared tool cache, other names, or kubelet/containerd.
 
 ```bash
 make install-cleanup    # Install and enable the timer (prompts for confirmation)
@@ -161,7 +161,7 @@ DRY_RUN=1 ./scripts/minikube/cleanup-nodes.sh   # Report what would be removed o
 make uninstall-cleanup  # Disable and remove the timer (prompts for confirmation)
 ```
 
-The script logs each removal with its size and warns when a Released PV with reclaimPolicy Delete needs manual review; it does not delete PV objects.
+The script logs each PV and directory removal with its size, and keeps and warns on any Released PV that does not meet all safety conditions (for example CSI volumes, missing transition time, mismatched hostPath, or recent folder). Deleted volumes and directories cannot be recovered by rollback.
 
 ## Repository-first ownership and exposure boundary
 
