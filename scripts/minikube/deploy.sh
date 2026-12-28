@@ -90,7 +90,7 @@ require_cluster_reachable
 ensure_nodes
 # Ensure the worker selector used by the Qtile runner set matches actual
 # non-control-plane nodes before any runner scale set is installed.
-./scripts/minikube/label-runner-nodes.sh "$KUBE_CONTEXT"
+./scripts/minikube/label-runner-nodes.py "$KUBE_CONTEXT"
 
 # --- Helm registry auth ---
 if [[ -n "$GITHUB_TOKEN" ]]; then

@@ -157,7 +157,8 @@ The cleanup timer runs every 30 minutes on every Minikube node. It removes runne
 
 ```bash
 make install-cleanup    # Install and enable the timer (prompts for confirmation)
-DRY_RUN=1 ./scripts/minikube/cleanup-nodes.sh   # Report what would be removed or pruned
+DRY_RUN=1 ./scripts/minikube/cleanup-nodes.py   # Report what would be removed or pruned
+./scripts/minikube/cleanup-nodes.py --list-leaked-volumes  # Read-only report of dirs with no PV
 make uninstall-cleanup  # Disable and remove the timer (prompts for confirmation)
 ```
 

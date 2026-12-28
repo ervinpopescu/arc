@@ -397,7 +397,7 @@ cat > "$MAKE_BIN/helm" <<EOF
 #!/usr/bin/env bash
 printf 'helm:%s:%s\\n' "\$*" "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
 EOF
-cat > "$MAKE_FIXTURE/scripts/minikube/label-runner-nodes.sh" <<EOF
+cat > "$MAKE_FIXTURE/scripts/minikube/label-runner-nodes.py" <<EOF
 #!/usr/bin/env bash
 printf 'label:%s:%s\\n' "\$1" "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
 EOF
@@ -427,7 +427,7 @@ load_project_config "$MAKE_FIXTURE"
 printf 'cleanup:%s\\n' "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
 kubectl --context "\${DEFAULT_MINIKUBE_PROFILE}" get ns
 EOF
-chmod +x "$MAKE_BIN"/* "$MAKE_FIXTURE/scripts"/{minikube,arc}/*.sh
+chmod +x "$MAKE_BIN"/* "$MAKE_FIXTURE/scripts"/{minikube,arc}/*.sh "$MAKE_FIXTURE/scripts/minikube/label-runner-nodes.py"
 DEFAULT_MINIKUBE_PROFILE=other PATH="$MAKE_BIN:$PATH" MAKE_LOG="$MAKE_LOG" \
   make --no-print-directory -s -C "$MAKE_FIXTURE" \
   DEFAULTS=runners/qtile/defaults.sh deploy-qtile cleanup-qtile-tools >/dev/null
@@ -462,9 +462,11 @@ cp "$ROOT_DIR/scripts/lib/load-config.sh" "$DIRECT_FIXTURE/scripts/lib/load-conf
 for script in setup-qtile-tools cleanup-qtile-tools; do
   cp "$ROOT_DIR/scripts/arc/$script.sh" "$DIRECT_FIXTURE/scripts/arc/$script.sh"
 done
-for script in undeploy cleanup-ns harden-ssh label-runner-nodes; do
+for script in undeploy cleanup-ns harden-ssh; do
   cp "$ROOT_DIR/scripts/minikube/$script.sh" "$DIRECT_FIXTURE/scripts/minikube/$script.sh"
 done
+cp "$ROOT_DIR/scripts/minikube/common.py" "$DIRECT_FIXTURE/scripts/minikube/common.py"
+cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.py" "$DIRECT_FIXTURE/scripts/minikube/label-runner-nodes.py"
 cp "$ROOT_DIR/tests/cluster/verify_health.sh" "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
 cp "$ROOT_DIR/runners/qtile/defaults.sh" "$DIRECT_FIXTURE/runners/qtile/defaults.sh"
 printf 'DEFAULT_MINIKUBE_PROFILE=staging\n' > "$DIRECT_FIXTURE/.env"
@@ -479,6 +481,7 @@ printf 'kubectl:%s\n' "\$*" >> "$DIRECT_LOG"
 case "\$*" in
   *"get ns"*) echo namespace/qtile-runners ;;
   *"get pod debug"*) echo pod/debug ;;
+  *"get nodes -o json"*) echo '{"items":[{"metadata":{"name":"n1","labels":{"node-role":"worker"}}}]}' ;;
   *"get nodes"*) echo node/n1 ;;
   *"get node/n1"*) echo '{"metadata":{"labels":{"node-role":"worker"}}}' ;;
   *"get pods -n arc-systems"*) echo 'listener-1 Running' ;;
@@ -493,7 +496,7 @@ cat > "$DIRECT_BIN/minikube" <<EOF
 #!/usr/bin/env bash
 printf 'minikube:%s\n' "\$*" >> "$DIRECT_LOG"
 EOF
-chmod +x "$DIRECT_BIN"/* "$DIRECT_FIXTURE/scripts"/{arc,minikube}/*.sh "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
+chmod +x "$DIRECT_BIN"/* "$DIRECT_FIXTURE/scripts"/{arc,minikube}/*.sh "$DIRECT_FIXTURE/scripts/minikube/label-runner-nodes.py" "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
 run_direct_suite() {
   (
     cd "$DIRECT_FIXTURE"
@@ -503,7 +506,7 @@ run_direct_suite() {
       bash scripts/minikube/undeploy.sh scripts/qtile-defaults.sh >/dev/null
     printf 'y\n' | PATH="$DIRECT_BIN:$PATH" bash scripts/minikube/cleanup-ns.sh qtile-runners >/dev/null
     PATH="$DIRECT_BIN:$PATH" bash scripts/minikube/harden-ssh.sh >/dev/null
-    PATH="$DIRECT_BIN:$PATH" bash scripts/minikube/label-runner-nodes.sh >/dev/null
+    PATH="$DIRECT_BIN:$PATH" python3 scripts/minikube/label-runner-nodes.py >/dev/null
     PATH="$DIRECT_BIN:$PATH" bash tests/cluster/verify_health.sh >/dev/null
   )
 }
@@ -527,7 +530,8 @@ DEPLOY_LOG="$TEMP_DIR/deploy.log"
 mkdir -p "$DEPLOY_FIXTURE/scripts/minikube" "$DEPLOY_FIXTURE/scripts/lib" \
   "$DEPLOY_FIXTURE/runners/base/manifests" "$DEPLOY_BIN"
 cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$DEPLOY_FIXTURE/scripts/minikube/deploy.sh"
-cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.sh" "$DEPLOY_FIXTURE/scripts/minikube/label-runner-nodes.sh"
+cp "$ROOT_DIR/scripts/minikube/common.py" "$DEPLOY_FIXTURE/scripts/minikube/common.py"
+cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.py" "$DEPLOY_FIXTURE/scripts/minikube/label-runner-nodes.py"
 cp "$ROOT_DIR/scripts/lib/load-config.sh" "$DEPLOY_FIXTURE/scripts/lib/load-config.sh"
 cp "$ROOT_DIR/runners/base/values.runner-set.yaml" "$DEPLOY_FIXTURE/runners/base/values.runner-set.yaml"
 cp "$ROOT_DIR/runners/base/manifests/vpa-runners.yaml" "$DEPLOY_FIXTURE/runners/base/manifests/vpa-runners.yaml"
@@ -555,6 +559,7 @@ cat > "$DEPLOY_BIN/kubectl" <<EOF
 printf 'kubectl:%s\n' "\$*" >> "$DEPLOY_LOG"
 if [[ "\$*" == *"apply -f -"* ]]; then cat >/dev/null; fi
 case "\$*" in
+  *"get nodes -o json"*) echo '{"items":[{"metadata":{"name":"n1","labels":{"node-role":"worker"}}}]}' ;;
   *"get nodes"*) echo node/n1 ;;
   *"get node/n1"*) echo '{"metadata":{"labels":{"node-role":"worker"}}}' ;;
   *"get configmap coredns"*) printf 'prefetch 10\n' ;;
@@ -571,7 +576,7 @@ case "\$*" in
   *"status "*) exit 1 ;;
 esac
 EOF
-chmod +x "$DEPLOY_BIN"/* "$DEPLOY_FIXTURE/scripts/minikube"/*.sh
+chmod +x "$DEPLOY_BIN"/* "$DEPLOY_FIXTURE/scripts/minikube"/*.sh "$DEPLOY_FIXTURE/scripts/minikube/label-runner-nodes.py"
 (
   cd "$DEPLOY_FIXTURE"
   : > "$DEPLOY_LOG"

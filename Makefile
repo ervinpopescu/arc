@@ -67,7 +67,7 @@ ensure-cluster:
 	      $${MINIKUBE_EXTRA_ARGS:-}; \
 	  fi && \
 	  echo "Labeling runner nodes..." && \
-	  ./scripts/minikube/label-runner-nodes.sh "$$profile" && \
+	  ./scripts/minikube/label-runner-nodes.py "$$profile" && \
 	  DEFAULT_MINIKUBE_PROFILE="$$profile" ./scripts/minikube/harden-ssh.sh'
 
 # Disable OpenSSH PerSourcePenalties on every minikube node.  Safe to re-run.
@@ -152,20 +152,20 @@ test-manifests:
 	./tests/manifests/lint_test.sh
 
 test-audit:
-	chmod +x tests/audit/test_findings.sh tests/workflows/test_cleanup_images.sh tests/minikube/test_label_runner_nodes.sh
+	chmod +x tests/audit/test_findings.sh tests/workflows/test_cleanup_images.sh
 	./tests/audit/test_findings.sh
 	./tests/workflows/test_cleanup_images.sh
-	./tests/minikube/test_label_runner_nodes.sh
+	python3 -m unittest tests/minikube/test_label_runner_nodes.py
 
 test-cluster:
 	chmod +x tests/cluster/verify_health.sh
 	@bash -c 'source $(DEFAULTS) && DEFAULT_MINIKUBE_PROFILE=$${DEFAULT_MINIKUBE_PROFILE:-prod} ./tests/cluster/verify_health.sh'
 
 test-minikube-heal:
-	bash tests/minikube/test_heal_nodes.sh
+	python3 -m unittest tests/minikube/test_heal_nodes.py
 
 test-minikube-cleanup:
-	bash tests/minikube/test_cleanup_nodes.sh
+	python3 -m unittest tests/minikube/test_cleanup_nodes.py
 
 test-all: test-manifests test-audit test-images test-minikube-heal test-minikube-cleanup
 
