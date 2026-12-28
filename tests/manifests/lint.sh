@@ -76,6 +76,30 @@ mounted = any(
 )
 if not work_volumes or not fixes or not mounted:
     sys.exit(f"{path}: Kubernetes hooks require a work claim, a 1001:123 chown init container, and a runner work mount")
+
+has_empty_dir = any("emptyDir" in v for v in spec.get("volumes", []))
+all_containers_limited = all(
+    ((c.get("resources") or {}).get("limits") or {}).get("ephemeral-storage")
+    for c in spec.get("containers", [])
+)
+for group in ("initContainers", "containers"):
+    for container in spec.get(group, []):
+        res = container.get("resources") or {}
+        req = (res.get("requests") or {}).get("ephemeral-storage")
+        lim = (res.get("limits") or {}).get("ephemeral-storage")
+        if not req:
+            sys.exit(f"{path}: {group} {container['name']} must set ephemeral-storage requests")
+        if has_empty_dir and not lim:
+            sys.exit(f"{path}: {group} {container['name']} must set ephemeral-storage requests and limits")
+        if not has_empty_dir and group == "initContainers" and lim and not all_containers_limited:
+            sys.exit(f"{path}: {group} {container['name']} must not set ephemeral-storage limit without a runner limit")
+
+for volume in spec.get("volumes", []):
+    if "emptyDir" in volume:
+        empty_dir = volume["emptyDir"]
+        size_limit = empty_dir.get("sizeLimit") if isinstance(empty_dir, dict) else None
+        if not size_limit:
+            sys.exit(f"{path}: emptyDir volume {volume['name']} must set sizeLimit")
 PY
 done
 
