@@ -10,4 +10,4 @@ IOSchedulingClass=idle
 # Two nodes with large work-dir deletions can take a while; keep headroom beyond the per-command timeouts.
 TimeoutStartSec=1h
 # @REPO_ROOT@ is replaced by `make install-cleanup` for this checkout.
-ExecStart=/bin/bash "@REPO_ROOT@/scripts/minikube/cleanup-nodes.sh"
+ExecStart=/usr/bin/env python3 "@REPO_ROOT@/scripts/minikube/cleanup-nodes.py"
