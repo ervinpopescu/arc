@@ -1,0 +1,12 @@
+<network>
+  <name>__VM_NETWORK_NAME__</name>
+  <forward mode='nat'/>
+  <bridge name='__VM_BRIDGE_NAME__' stp='on' delay='0'/>
+  <dns enable='yes'/>
+  <ip address='__VM_GATEWAY_IP__' netmask='__VM_NETMASK__'>
+    <dhcp>
+      <range start='__VM_DHCP_START__' end='__VM_DHCP_END__'/>
+      <host mac='__VM_MAC__' name='__VM_NAME__' ip='__VM_IP__'/>
+    </dhcp>
+  </ip>
+</network>

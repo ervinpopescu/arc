@@ -1,0 +1,146 @@
+#cloud-config
+hostname: "__VM_NAME__"
+manage_etc_hosts: true
+timezone: UTC
+ssh_pwauth: false
+
+growpart:
+  mode: auto
+  devices: ["/"]
+  ignore_growroot_disabled: false
+resize_rootfs: true
+
+users:
+  - name: "__VM_SSH_USER__"
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    ssh_authorized_keys:
+      - "__VM_SSH_PUBLIC_KEY__"
+
+package_update: true
+package_upgrade: false
+packages:
+  - qemu-guest-agent
+  - curl
+  - ca-certificates
+  - jq
+  - util-linux
+
+write_files:
+  - path: /etc/rancher/k3s/config.yaml
+    owner: root:root
+    permissions: "0600"
+    content: |
+      node-name: "__VM_NAME__"
+      tls-san:
+        - "__VM_IP__"
+        - "__VM_NAME__"
+      write-kubeconfig-mode: "0600"
+      disable:
+        - traefik
+        - servicelb
+      kubelet-arg:
+        - "image-gc-high-threshold=65"
+        - "image-gc-low-threshold=50"
+        - "image-minimum-gc-age=2m"
+        - "eviction-hard=imagefs.available<10%,nodefs.available<10%,nodefs.inodesFree<5%"
+        - "eviction-soft=imagefs.available<15%,nodefs.available<15%"
+        - "eviction-soft-grace-period=imagefs.available=2m,nodefs.available=2m"
+        - "eviction-minimum-reclaim=imagefs.available=2Gi,nodefs.available=2Gi"
+        - "container-log-max-size=50Mi"
+        - "container-log-max-files=3"
+
+  - path: /usr/local/sbin/install-k3s.sh
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      MAX_ATTEMPTS="${K3S_INSTALL_ATTEMPTS:-5}"
+      RETRY_DELAY="${K3S_INSTALL_RETRY_DELAY:-15}"
+
+      if systemctl is-active --quiet k3s && [[ -s /etc/rancher/k3s/k3s.yaml ]]; then
+        exit 0
+      fi
+
+      installer=$(mktemp)
+      trap 'rm -f "$installer"' EXIT
+
+      attempt=1
+      while (( attempt <= MAX_ATTEMPTS )); do
+        echo "Installing k3s __K3S_VERSION__ (attempt ${attempt}/${MAX_ATTEMPTS})..."
+        if curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 https://get.k3s.io -o "$installer" \
+          && INSTALL_K3S_VERSION="__K3S_VERSION__" INSTALL_K3S_EXEC="server" sh "$installer" \
+          && systemctl is-active --quiet k3s \
+          && [[ -s /etc/rancher/k3s/k3s.yaml ]]; then
+          echo "k3s __K3S_VERSION__ is active."
+          exit 0
+        fi
+        if (( attempt == MAX_ATTEMPTS )); then
+          echo "ERROR: k3s installation failed after ${MAX_ATTEMPTS} attempts. Re-run: sudo /usr/local/sbin/install-k3s.sh" >&2
+          exit 1
+        fi
+        echo "k3s install attempt ${attempt} failed; retrying in ${RETRY_DELAY}s..." >&2
+        sleep "$RETRY_DELAY"
+        attempt=$((attempt + 1))
+      done
+
+  - path: /usr/local/sbin/arc-disk-check.sh
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      root_usage() {
+        df --output=pcent / | awk 'NR==2 {gsub(/[^0-9]/, ""); print}'
+      }
+
+      usage=$(root_usage)
+      if (( usage >= 70 )) && command -v k3s >/dev/null 2>&1; then
+        k3s crictl rmi --prune
+        usage=$(root_usage)
+      fi
+
+      if (( usage >= 85 )); then
+        msg="Root filesystem usage is ${usage}% on $(hostname)"
+        logger -t arc-disk-check -p daemon.warning "$msg" || true
+        echo "WARNING: $msg" >&2
+      fi
+
+  - path: /etc/systemd/system/arc-disk-check.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Prune unused k3s container images when root disk usage is high
+      After=k3s.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/arc-disk-check.sh
+
+  - path: /etc/systemd/system/arc-disk-check.timer
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Periodic k3s guest disk usage check
+
+      [Timer]
+      OnBootSec=15min
+      OnUnitActiveSec=1h
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - ["systemctl", "daemon-reload"]
+  - ["systemctl", "enable", "--now", "qemu-guest-agent"]
+  - ["systemctl", "enable", "--now", "fstrim.timer"]
+  - ["systemctl", "enable", "--now", "arc-disk-check.timer"]
+  - ["/usr/local/sbin/install-k3s.sh"]
