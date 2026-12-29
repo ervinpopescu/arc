@@ -70,6 +70,8 @@ make deploy-infra    # Deploy Prometheus + VPA
 ### Testing & Validation
 
 ```bash
+nix develop          # Enter reproducible devShell with pinned CLI/lint/test tools
+nix flake check      # Run offline Nix checks (shellcheck, hadolint, YAML, Python, shell tests)
 make test-manifests  # Lint Helm charts and verify template substitution
 make test-audit      # Exercise deployment and cleanup workflow regressions
 make test-minikube-cleanup  # Exercise node disk cleanup against stubbed minikube/kubectl

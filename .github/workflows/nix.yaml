@@ -1,0 +1,55 @@
+name: Nix Flake Checks
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/**'
+      - 'images/**'
+      - 'runners/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'Makefile'
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/**'
+      - 'images/**'
+      - 'runners/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'Makefile'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  check:
+    name: Evaluate and Check Flake
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Check flake evaluation for all systems
+        run: nix flake check --all-systems --no-build
+
+      - name: Run Nix checks on Linux
+        run: nix flake check

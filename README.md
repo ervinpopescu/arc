@@ -17,6 +17,24 @@ This repository contains configurations, Dockerfiles, and scripts for deploying 
 
 ## Prerequisites
 
+### Reproducible CLI tooling (Nix)
+
+A Nix flake provides the repo's CLI, lint, and test tools (`kubectl`, `helm`,
+`minikube`, `envsubst`, `jq`, `curl`, `git`, `gnumake`, `python3` with PyYAML,
+`shellcheck`, `hadolint`, and `pre-commit`) for `x86_64-linux` and
+`aarch64-darwin`:
+
+```bash
+nix develop          # Enter devShell with pinned tooling
+nix flake check      # Run offline checks (shellcheck, hadolint, YAML, Python, shell tests)
+```
+
+`tests/minikube/test_cleanup_nodes.py` runs as `python-cleanup-tests` on Linux
+only because it reads `/proc/self/mountinfo` and calls `ionice`; `python-tests`
+runs the label and heal suites on both Linux and Darwin.
+`tests/manifests/lint.sh` pulls the ARC Helm chart from `ghcr.io`, so run
+`make test-manifests` inside `nix develop` when network access is available.
+
 ### Packages (Arch Linux)
 
 ```bash
