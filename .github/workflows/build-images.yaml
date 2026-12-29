@@ -61,6 +61,9 @@ jobs:
       - name: Run node cleanup regressions
         run: make test-minikube-cleanup
 
+      - name: Run VM provisioning tests
+        run: make test-vm
+
   build-and-test:
     name: Build and Test Images
     needs: lint

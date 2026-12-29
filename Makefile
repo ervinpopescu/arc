@@ -8,13 +8,15 @@ ifneq (,$(wildcard ./.env))
 	export
 endif
 
-.PHONY: help build push ensure-cluster harden-ssh install-heal uninstall-heal \
-        install-cleanup uninstall-cleanup deploy-base deploy-qtile deploy-sftp-viewer \
-        deploy-infotb deploy-archnet-cfg deploy-monitoring deploy-vpa-crds deploy-vpa \
+.PHONY: help build push vm-create vm-kubeconfig ensure-cluster harden-ssh \
+        install-heal uninstall-heal install-cleanup uninstall-cleanup \
+        deploy-base deploy-qtile deploy-sftp-viewer deploy-infotb \
+        deploy-archnet-cfg deploy-monitoring deploy-vpa-crds deploy-vpa \
         deploy-infra get-vpa-recommendations undeploy-base undeploy-qtile \
         undeploy-sftp-viewer undeploy-infotb undeploy-archnet-cfg cleanup-base \
         cleanup-qtile cleanup-qtile-tools test-images test-manifests test-cluster \
-        test-audit test-minikube-heal test-minikube-cleanup test-all pre-commit
+        test-audit test-minikube-heal test-minikube-cleanup test-vm test-all \
+        pre-commit
 
 help:
 	@echo "Usage: make [target]"
@@ -23,6 +25,8 @@ help:
 	@echo "  help                      List available targets"
 	@echo "  build                     Build custom runner images"
 	@echo "  push                      Push custom runner images to GHCR"
+	@echo "  vm-create                 Provision persistent Debian 12 k3s KVM VM via libvirt"
+	@echo "  vm-kubeconfig             Fetch and merge k3s VM kubeconfig without changing active context"
 	@echo "  ensure-cluster            Start minikube cluster if not running (uses DEFAULTS=<path>)"
 	@echo "  harden-ssh                Disable OpenSSH PerSourcePenalties on minikube nodes"
 	@echo "  install-heal              Install and enable the Minikube node-heal timer"
@@ -53,7 +57,8 @@ help:
 	@echo "  test-audit                Run deployment and workflow audit regressions"
 	@echo "  test-minikube-heal        Run Minikube node-heal regression tests"
 	@echo "  test-minikube-cleanup     Run Minikube node-cleanup regression tests"
-	@echo "  test-all                  Run manifests, audit, image, and Minikube tests"
+	@echo "  test-vm                   Validate VM templates, XML/YAML, and provisioning scripts"
+	@echo "  test-all                  Run manifests, audit, image, Minikube, and VM tests"
 	@echo "  pre-commit                Run pre-commit hooks on all files"
 
 build:
@@ -61,6 +66,12 @@ build:
 
 push:
 	./scripts/images/build_n_push.sh --push
+
+vm-create:
+	./scripts/vm/create-vm.sh
+
+vm-kubeconfig:
+	./scripts/vm/fetch-kubeconfig.sh
 
 DEFAULTS ?= runners/qtile/defaults.sh
 
@@ -167,7 +178,11 @@ test-minikube-heal:
 test-minikube-cleanup:
 	python3 -m unittest tests/minikube/test_cleanup_nodes.py
 
-test-all: test-manifests test-audit test-images test-minikube-heal test-minikube-cleanup
+test-vm:
+	chmod +x tests/vm/test_vm_templates.sh
+	./tests/vm/test_vm_templates.sh
+
+test-all: test-manifests test-audit test-images test-minikube-heal test-minikube-cleanup test-vm
 
 pre-commit:
 	pre-commit run --all-files
