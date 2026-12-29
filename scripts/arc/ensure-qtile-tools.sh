@@ -4,6 +4,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/../lib/load-config.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/k8s-lock.sh"
 load_project_config "$SCRIPT_DIR/../.."
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/../../runners/qtile/defaults.sh"
@@ -30,15 +32,12 @@ if [[ -n "$namespace_state" ]]; then
     exit 0
   fi
   if [[ "$scale_set_status" -ne 0 ]]; then
-    lower_state=${scale_set_state,,}
-    case "$lower_state" in
-      *"notfound"*|*"not found"*|*"doesn't have a resource type"*|*"no matches for kind"*) ;;
-      *)
-        echo "ERROR: cannot verify qtile runner scale set; refusing tool setup." >&2
-        echo "$scale_set_state" >&2
-        exit "$scale_set_status"
-        ;;
-    esac
+    if ! arc_runner_api_missing "$scale_set_state" &&
+      [[ "$scale_set_state" != "Error from server (NotFound):"* ]]; then
+      echo "ERROR: cannot verify qtile runner scale set; refusing tool setup." >&2
+      echo "$scale_set_state" >&2
+      exit "$scale_set_status"
+    fi
   fi
 fi
 

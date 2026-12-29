@@ -25,8 +25,7 @@ nodes_arg=""
 [[ "$NODES" -gt 1 ]] && nodes_arg="--nodes=$NODES"
 
 ensure_kvm2_acls() {
-  local driver="${DRIVER:-${MINIKUBE_DRIVER:-kvm2}}"
-  if [[ "$driver" != "kvm2" ]]; then
+  if [[ "$DRIVER" != "kvm2" ]]; then
     return 0
   fi
 
@@ -61,7 +60,7 @@ ensure_kvm2_acls() {
 
 ensure_kvm2_acls
 
-if ! (minikube status -p "$PROFILE" 2>/dev/null || true) | grep -q "host: Running"; then
+if ! (minikube status -p "$PROFILE" 2>/dev/null || true) | grep -F "host: Running" >/dev/null; then
   # shellcheck disable=SC2086
   minikube start -p "$PROFILE" --keep-context \
     --driver="$DRIVER" \
@@ -73,7 +72,7 @@ fi
 
 echo "Monitoring Minikube status..."
 while sleep 60; do
-  if ! (minikube status -p "$PROFILE" 2>/dev/null || true) | grep -q "host: Running"; then
+  if ! (minikube status -p "$PROFILE" 2>/dev/null || true) | grep -F "host: Running" >/dev/null; then
     echo "Minikube cluster is not running! Exiting to trigger restart..."
     exit 1
   fi
