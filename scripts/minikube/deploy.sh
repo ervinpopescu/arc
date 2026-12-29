@@ -9,6 +9,8 @@ fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/../lib/load-config.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/k8s-lock.sh"
 load_project_config "$SCRIPT_DIR/../.."
 # shellcheck source=/dev/null
 source "$1"
@@ -16,18 +18,6 @@ source "$1"
 export MINIKUBE_HOME="${MINIKUBE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/minikube}"
 
 KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
-RUNNER_LOCK_NAME="arc-tool-maintenance-lock"
-runner_lock_acquired=false
-
-release_runner_lock() {
-  local status=$?
-  if [[ "$runner_lock_acquired" == true ]]; then
-    kubectl --context "$KUBE_CONTEXT" -n "$RUNNER_NAMESPACE" \
-      delete configmap "$RUNNER_LOCK_NAME" --ignore-not-found >/dev/null 2>&1 || true
-  fi
-  return "$status"
-}
-
 # --- Cluster bootstrap ---
 # Cluster bootstrap is owned by the `ensure-cluster` Make target.  Running
 # `minikube start` here on an already-up cluster triggers minikube's
@@ -37,13 +27,12 @@ release_runner_lock() {
 # step fails with "ssh: handshake failed: connection reset by peer".  We
 # instead require the cluster to already be up and bail out otherwise.
 require_cluster_reachable() {
-  local profile="$KUBE_CONTEXT"
-  if ! kubectl --context "$profile" version --request-timeout=5s >/dev/null 2>&1; then
-    echo "ERROR: cluster '$profile' is not reachable."
+  if ! kubectl --context "$KUBE_CONTEXT" version --request-timeout=5s >/dev/null 2>&1; then
+    echo "ERROR: cluster '$KUBE_CONTEXT' is not reachable."
     echo "       Run 'make ensure-cluster' first (or 'make deploy-base' which depends on it)."
     exit 1
   fi
-  echo "Cluster '$profile' reachable."
+  echo "Cluster '$KUBE_CONTEXT' reachable."
   echo
 }
 
@@ -66,7 +55,7 @@ ensure_nodes() {
   echo "Ensuring minikube has $desired node(s) (profile: $profile, CNI: $cni)..."
 
   # Verify the running cluster was started with a compatible CNI by checking for the CNI daemonset.
-  if ! kubectl --context "$KUBE_CONTEXT" get daemonset -n kube-system 2>/dev/null | grep -qi "$cni"; then
+  if ! kubectl --context "$KUBE_CONTEXT" get daemonset -n kube-system 2>/dev/null | grep -Fi -- "$cni" >/dev/null; then
     echo "WARNING: CNI daemonset for '$cni' not found in kube-system."
     echo "         If this cluster was started without --cni=$cni, cross-node networking may fail."
     echo "         To fix: minikube delete -p $profile && minikube start -p $profile --cni=$cni"
@@ -102,7 +91,7 @@ fi
 # Ensure helm-diff plugin is installed from a reviewed immutable commit.
 HELM_DIFF_REPOSITORY="https://github.com/databus23/helm-diff.git"
 HELM_DIFF_COMMIT="ed6db7c19050363b8b8d79ae6b63bbc693cdedfa"
-if ! helm plugin list | grep -q "diff"; then
+if ! helm plugin list | grep -F "diff" >/dev/null; then
   echo " Installing helm-diff plugin at $HELM_DIFF_COMMIT..."
   helm_diff_tmp=$(mktemp -d)
   trap 'rm -rf "$helm_diff_tmp"' EXIT
@@ -115,24 +104,10 @@ if ! helm plugin list | grep -q "diff"; then
   trap - EXIT
 fi
 
-[ -z "$DEFAULT_ARC_INSTALLATION_NAME" ] && export DEFAULT_ARC_INSTALLATION_NAME="arc"
-[ -z "$DEFAULT_ARC_NAMESPACE" ] && export DEFAULT_ARC_NAMESPACE="arc-systems"
-[ -z "$DEFAULT_RUNNERSET_INSTALLATION_NAME" ] && export DEFAULT_RUNNERSET_INSTALLATION_NAME="arc-runner-set"
-[ -z "$DEFAULT_RUNNERS_NAMESPACE" ] && export DEFAULT_RUNNERS_NAMESPACE="arc-runners"
-[ -z "$DEFAULT_SECRET_NAME" ] && export DEFAULT_SECRET_NAME="pre-defined-secret"
-[ -z "$DEFAULT_OVERRIDES_PATH" ] && export DEFAULT_OVERRIDES_PATH="./runners/base/values.runner-set.yaml"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/runner-config.sh"
+export DEFAULT_OVERRIDES_PATH="${DEFAULT_OVERRIDES_PATH:-./runners/base/values.runner-set.yaml}"
 readonly ARC_CHART_VERSION="0.14.2"
-
-# Prompt with default support (skips if variable is already set)
-prompt() {
-  local msg=$1 default=$2 var_name=$3 var
-  if [[ -n "${!var_name}" ]]; then
-    echo "${!var_name}"
-    return
-  fi
-  read -rp "$msg [$default]: " var
-  echo "${var:-$default}"
-}
 
 # Helm wrapper for idempotent installs with change detection
 helm_install() {
@@ -213,10 +188,7 @@ configure_coredns() {
   local current
   current=$(kubectl --context "$KUBE_CONTEXT" get configmap coredns -n kube-system -o jsonpath='{.data.Corefile}')
 
-  local needs_update=false
-  echo "$current" | grep -q "prefetch 10" || needs_update=true
-
-  if [[ "$needs_update" == "false" ]]; then
+  if grep -Fq "prefetch 10" <<<"$current"; then
     echo "   CoreDNS already configured. Skipping."
     echo
     return
@@ -268,14 +240,7 @@ RUNNER_INSTALLATION_NAME=$(prompt "Helm release name for runner chart" "$DEFAULT
 RUNNER_NAMESPACE=$(prompt "Runners namespace" "$DEFAULT_RUNNERS_NAMESPACE" "RUNNER_NAMESPACE")
 
 kubectl --context "$KUBE_CONTEXT" get ns "$RUNNER_NAMESPACE" >/dev/null 2>&1 || kubectl --context "$KUBE_CONTEXT" create ns "$RUNNER_NAMESPACE"
-if kubectl --context "$KUBE_CONTEXT" -n "$RUNNER_NAMESPACE" create configmap "$RUNNER_LOCK_NAME" \
-  --from-literal=operation=runner-deploy >/dev/null 2>&1; then
-  runner_lock_acquired=true
-  trap release_runner_lock EXIT
-else
-  echo "ERROR: another deployment or maintenance operation holds the tool lock in '$RUNNER_NAMESPACE'." >&2
-  exit 1
-fi
+acquire_tool_lock "$RUNNER_NAMESPACE" runner-deploy
 
 # The runner values mount this PVC, so it must exist in the runner namespace before
 # the scale set creates any runner pods. Runner sets without a tool cache do not
@@ -344,12 +309,3 @@ EOF
 echo " Deploying VPA targeting Shadow Deployment..."
 export RUNNER_INSTALLATION_NAME RUNNER_NAMESPACE
 envsubst < "./runners/base/manifests/vpa-runners.yaml" | kubectl --context "$KUBE_CONTEXT" apply -f -
-
-# # --- Prometheus stack ---
-# # We use a temporary file for the prometheus values since it was just a --set flag before
-# # but to use the comparison logic we need a file or we just skip comparison.
-# # For simplicity, we just refactor it to use helm_install with no values file which will skip if already deployed.
-# helm_install "prom-stack" "monitoring" \
-#   "oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack" \
-#   "" \
-#   "--set grafana.enabled=false"

@@ -40,8 +40,9 @@ grep -Fq 'name: prepared-tool-cache' "$ROOT_DIR/runners/qtile/values.runner-set.
 grep -Fq 'emptyDir:' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
 grep -Fq 'sizeLimit:' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
 grep -Fq 'autoscalingrunnerset' "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh"
-grep -Fq 'LOCK_NAME="arc-tool-maintenance-lock"' "$ROOT_DIR/scripts/arc/setup-qtile-tools.sh"
-grep -Fq 'LOCK_NAME="arc-tool-maintenance-lock"' "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh"
+
+audit_recipe=$(make --no-print-directory -n -C "$ROOT_DIR" test-audit)
+grep -Fxq './tests/images/test_images_missing.sh' <<<"$audit_recipe"
 
 # CI publishes the tested artifact and never rebuilds in publish.
 WORKFLOW="$ROOT_DIR/.github/workflows/build-images.yaml"
@@ -110,6 +111,15 @@ if [[ "$*" == *"get autoscalingrunnerset"* ]]; then
       echo 'Error from server (Forbidden): autoscalingrunnersets is forbidden' >&2
       exit 1
       ;;
+    scale-set-missing)
+      [[ "$*" == *"autoscalingrunnerset qtile"* ]] || exit 0
+      echo 'Error from server (NotFound): autoscalingrunnersets.actions.github.com "qtile" not found' >&2
+      exit 1
+      ;;
+    scale-set-error)
+      echo 'Error from server (Forbidden): endpoint not found in policy' >&2
+      exit 7
+      ;;
   esac
 fi
 if [[ "$*" == *"get pods"* ]]; then
@@ -177,7 +187,7 @@ fi
 ! grep -Fq 'delete secret' "$TEMP_DIR/runner-lock.log"
 # Tool setup refuses an installed scale set or active pod before touching the PVC/debug pod,
 # tolerates an absent ARC CRD on first deploy, and fails closed on inaccessible state.
-for fail_mode in scale-set runner-pod permission pod-permission ns-error; do
+for fail_mode in scale-set runner-pod permission scale-set-error pod-permission ns-error; do
   if (cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/setup-$fail_mode.log" KUBE_MODE="$fail_mode" \
     PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
     bash scripts/arc/setup-qtile-tools.sh) >/dev/null 2>&1; then
@@ -201,14 +211,21 @@ grep -Fq ' apply ' "$TEMP_DIR/setup-no-crd.log"
   PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
   ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1
 grep -Fq ' apply ' "$TEMP_DIR/first.log"
-for fail_mode in permission ns-error; do
+(cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/removed-set.log" KUBE_MODE=scale-set-missing \
+  PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
+  ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1
+grep -Fq ' apply ' "$TEMP_DIR/removed-set.log"
+for fail_mode in permission scale-set-error ns-error; do
   if (cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/ensure-$fail_mode.log" KUBE_MODE="$fail_mode" \
     PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
     ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1; then
     echo "ensure-qtile-tools treated $fail_mode as absent" >&2
     exit 1
   fi
-  ! grep -Fq ' apply ' "$TEMP_DIR/ensure-$fail_mode.log"
+  if grep -Fq 'create configmap' "$TEMP_DIR/ensure-$fail_mode.log"; then
+    echo "ensure-qtile-tools attempted setup after $fail_mode" >&2
+    exit 1
+  fi
 done
 # Cleanup refuses when its cluster-side lock is already held.
 if MOCK_LOG="$TEMP_DIR/cleanup-lock.log" KUBE_MODE=lock-held PATH="$TEMP_DIR/bin:$PATH" \
@@ -235,6 +252,25 @@ printf 'n\n' | MOCK_LOG="$TEMP_DIR/cleanup-normal.log" PATH="$TEMP_DIR/bin:$PATH
 grep -Fq 'get ns qtile-runners' "$TEMP_DIR/cleanup-normal.log"
 grep -Fq 'create configmap arc-tool-maintenance-lock' "$TEMP_DIR/cleanup-normal.log"
 grep -Fq 'delete configmap arc-tool-maintenance-lock' "$TEMP_DIR/cleanup-normal.log"
+
+# Both idle checks accept a missing CRD and still run the active-pod guard.
+MOCK_LOG="$TEMP_DIR/cleanup-no-crd.log" KUBE_MODE=no-crd PATH="$TEMP_DIR/bin:$PATH" \
+  bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" <<<y >/dev/null
+[[ $(grep -c 'get pods' "$TEMP_DIR/cleanup-no-crd.log") == 2 ]]
+grep -Fq 'delete configmap arc-tool-maintenance-lock' "$TEMP_DIR/cleanup-no-crd.log"
+for fail_mode in scale-set-error runner-pod; do
+  cleanup_log="$TEMP_DIR/cleanup-$fail_mode.log"
+  if MOCK_LOG="$cleanup_log" KUBE_MODE="$fail_mode" PATH="$TEMP_DIR/bin:$PATH" \
+    bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" <<<y >/dev/null 2>&1; then
+    echo "tool cleanup accepted mode $fail_mode" >&2
+    exit 1
+  fi
+  grep -Fq 'delete configmap arc-tool-maintenance-lock' "$cleanup_log"
+  if grep -Eq 'exec debug|delete pod' "$cleanup_log"; then
+    echo "tool cleanup touched the debug pod after a failed idle check" >&2
+    exit 1
+  fi
+done
 
 # Namespace fallback cleanup preserves the held lock until undeploy's namespace teardown finishes.
 LOCK_BIN="$TEMP_DIR/lock-bin"
@@ -380,7 +416,7 @@ mkdir -p "$MAKE_FIXTURE/scripts/minikube" "$MAKE_FIXTURE/scripts/arc" \
 cp "$ROOT_DIR/Makefile" "$MAKE_FIXTURE/Makefile"
 cp "$ROOT_DIR/scripts/arc/ensure-qtile-tools.sh" "$MAKE_FIXTURE/scripts/arc/ensure-qtile-tools.sh"
 mkdir -p "$MAKE_FIXTURE/scripts/lib"
-cp "$ROOT_DIR/scripts/lib/load-config.sh" "$MAKE_FIXTURE/scripts/lib/load-config.sh"
+cp "$ROOT_DIR/scripts/lib/"*.sh "$MAKE_FIXTURE/scripts/lib/"
 printf 'DEFAULT_MINIKUBE_PROFILE=staging\n' > "$MAKE_FIXTURE/.env"
 printf 'export DEFAULT_MINIKUBE_PROFILE="${DEFAULT_MINIKUBE_PROFILE:-prod}"\n' \
   > "$MAKE_FIXTURE/runners/qtile/defaults.sh"
@@ -458,7 +494,7 @@ DIRECT_LOG="$TEMP_DIR/direct.log"
 mkdir -p "$DIRECT_FIXTURE/scripts/arc" "$DIRECT_FIXTURE/scripts/minikube" \
   "$DIRECT_FIXTURE/scripts/lib" "$DIRECT_FIXTURE/runners/qtile" \
   "$DIRECT_FIXTURE/tests/cluster" "$DIRECT_BIN"
-cp "$ROOT_DIR/scripts/lib/load-config.sh" "$DIRECT_FIXTURE/scripts/lib/load-config.sh"
+cp "$ROOT_DIR/scripts/lib/"*.sh "$DIRECT_FIXTURE/scripts/lib/"
 for script in setup-qtile-tools cleanup-qtile-tools; do
   cp "$ROOT_DIR/scripts/arc/$script.sh" "$DIRECT_FIXTURE/scripts/arc/$script.sh"
 done
@@ -532,10 +568,10 @@ mkdir -p "$DEPLOY_FIXTURE/scripts/minikube" "$DEPLOY_FIXTURE/scripts/lib" \
 cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$DEPLOY_FIXTURE/scripts/minikube/deploy.sh"
 cp "$ROOT_DIR/scripts/minikube/common.py" "$DEPLOY_FIXTURE/scripts/minikube/common.py"
 cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.py" "$DEPLOY_FIXTURE/scripts/minikube/label-runner-nodes.py"
-cp "$ROOT_DIR/scripts/lib/load-config.sh" "$DEPLOY_FIXTURE/scripts/lib/load-config.sh"
+cp "$ROOT_DIR/scripts/lib/"*.sh "$DEPLOY_FIXTURE/scripts/lib/"
 cp "$ROOT_DIR/runners/base/values.runner-set.yaml" "$DEPLOY_FIXTURE/runners/base/values.runner-set.yaml"
 cp "$ROOT_DIR/runners/base/manifests/vpa-runners.yaml" "$DEPLOY_FIXTURE/runners/base/manifests/vpa-runners.yaml"
-printf 'export DEFAULT_RUNNERSET_INSTALLATION_NAME=default-set\nexport DEFAULT_RUNNERS_NAMESPACE=default-runners\nexport DEFAULT_SECRET_NAME=secret\nexport DEFAULT_OVERRIDES_PATH=./runners/base/values.runner-set.yaml\n' \
+printf 'export MIN_NODES=2\nexport MINIKUBE_CNI=calico\nexport DEFAULT_RUNNERSET_INSTALLATION_NAME=default-set\nexport DEFAULT_RUNNERS_NAMESPACE=default-runners\nexport DEFAULT_SECRET_NAME=secret\nexport DEFAULT_OVERRIDES_PATH=./runners/base/values.runner-set.yaml\n' \
   > "$DEPLOY_FIXTURE/runners/default-defaults.sh"
 cat > "$DEPLOY_BIN/sudo" <<EOF
 #!/usr/bin/env bash
@@ -548,6 +584,15 @@ exit 0
 EOF
 cat > "$DEPLOY_BIN/minikube" <<'EOF'
 #!/usr/bin/env bash
+case "$*" in
+  node\ list*) printf 'node1\nnode2\n' ;;
+  ssh*) printf 'default via 192.0.2.1 dev eth0\n' ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$DEPLOY_BIN/git" <<EOF
+#!/usr/bin/env bash
+printf 'git:%s\n' "\$*" >> "$DEPLOY_LOG"
 exit 1
 EOF
 cat > "$DEPLOY_BIN/envsubst" <<'EOF'
@@ -562,7 +607,8 @@ case "\$*" in
   *"get nodes -o json"*) echo '{"items":[{"metadata":{"name":"n1","labels":{"node-role":"worker"}}}]}' ;;
   *"get nodes"*) echo node/n1 ;;
   *"get node/n1"*) echo '{"metadata":{"labels":{"node-role":"worker"}}}' ;;
-  *"get configmap coredns"*) printf 'prefetch 10\n' ;;
+  *"get daemonset"*) printf 'calico\n'; awk 'BEGIN {for (i=0;i<100000;i++) print "other-daemonset"}' ;;
+  *"get configmap coredns"*) printf 'prefetch 10\n'; awk 'BEGIN {for (i=0;i<100000;i++) print "other-setting"}' ;;
 esac
 EOF
 cat > "$DEPLOY_BIN/helm" <<EOF
@@ -570,7 +616,7 @@ cat > "$DEPLOY_BIN/helm" <<EOF
 printf 'helm:%s\n' "\$*" >> "$DEPLOY_LOG"
 if [[ "\$*" == *"--password-stdin"* ]]; then cat >/dev/null; fi
 case "\$*" in
-  *"plugin list"*) echo 'diff 3.15.1' ;;
+  *"plugin list"*) echo 'diff 3.15.1'; awk 'BEGIN {for (i=0;i<100000;i++) print "other-plugin"}' ;;
   *"status arc "*) exit 0 ;;
   *"diff upgrade arc "*) exit 0 ;;
   *"status "*) exit 1 ;;
@@ -580,12 +626,40 @@ chmod +x "$DEPLOY_BIN"/* "$DEPLOY_FIXTURE/scripts/minikube"/*.sh "$DEPLOY_FIXTUR
 (
   cd "$DEPLOY_FIXTURE"
   : > "$DEPLOY_LOG"
-  GITHUB_TOKEN=dummy-token PATH="$DEPLOY_BIN:$PATH" \
-    bash scripts/minikube/deploy.sh runners/default-defaults.sh <<< $'\n\n\n\n\n\n\n\n' >/dev/null
+  DEFAULT_MINIKUBE_PROFILE=staging GITHUB_TOKEN=dummy-token PATH="$DEPLOY_BIN:$PATH" \
+    bash scripts/minikube/deploy.sh runners/default-defaults.sh <<< $'\n\n\n\n\n\n\n\n' >"$TEMP_DIR/deploy-output"
   ! grep -Fq 'sudo:' "$DEPLOY_LOG"
   ! grep -Fq 'systemctl:' "$DEPLOY_LOG"
   grep -Fq 'diff upgrade arc ' "$DEPLOY_LOG"
+  grep -Fxq "Cluster 'staging' reachable." "$TEMP_DIR/deploy-output"
+  grep -Fq 'CoreDNS already configured' "$TEMP_DIR/deploy-output"
+  if grep -Fq 'WARNING: CNI daemonset' "$TEMP_DIR/deploy-output"; then
+    echo "deploy failed to detect a running CNI" >&2
+    exit 1
+  fi
 )
+
+# A matching host status must be accepted even when extra status output
+# exceeds the pipe buffer. Stop after the first monitoring poll.
+cat > "$DEPLOY_BIN/minikube" <<'EOF'
+#!/usr/bin/env bash
+set -e
+[[ "$1" == status ]] || exit 7
+echo status >> "$STATUS_LOG"
+echo 'host: Running'
+awk 'BEGIN {for (i=0;i<100000;i++) print "other-status"}'
+echo complete >> "$STATUS_LOG"
+# Minikube may report another stopped component through its exit code.
+exit 1
+EOF
+cat > "$DEPLOY_BIN/sleep" <<'EOF'
+#!/usr/bin/env bash
+[[ $(grep -c "^status$" "$STATUS_LOG") -eq 1 ]]
+EOF
+chmod +x "$DEPLOY_BIN/sleep"
+STATUS_LOG="$TEMP_DIR/status.log" PATH="$DEPLOY_BIN:$PATH" \
+  bash "$ROOT_DIR/scripts/minikube/start.sh" "$ROOT_DIR/runners/qtile/defaults.sh" >/dev/null
+[[ $(grep -c "^complete$" "$TEMP_DIR/status.log") -eq 2 ]]
 
 echo "Audit finding regressions passed."
 

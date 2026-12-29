@@ -4,6 +4,8 @@ set -eo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/../lib/load-config.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/k8s-lock.sh"
 load_project_config "$SCRIPT_DIR/../.."
 
 NAMESPACE="qtile-runners"
@@ -11,28 +13,7 @@ POD_NAME="debug"
 PVC_YAML="$SCRIPT_DIR/../../runners/qtile/manifests/tool-cache-pvc.yaml"
 DEBUG_YAML="$SCRIPT_DIR/../../runners/qtile/manifests/debug.yaml"
 KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
-LOCK_NAME="arc-tool-maintenance-lock"
-lock_acquired=false
 kubectl() { command kubectl --context "$KUBE_CONTEXT" "$@"; }
-
-release_lock() {
-  local status=$?
-  if [[ "$lock_acquired" == true ]]; then
-    kubectl -n "$NAMESPACE" delete configmap "$LOCK_NAME" --ignore-not-found >/dev/null 2>&1 || true
-  fi
-  return "$status"
-}
-
-acquire_lock() {
-  if kubectl -n "$NAMESPACE" create configmap "$LOCK_NAME" \
-    --from-literal=operation=tool-maintenance >/dev/null 2>&1; then
-    lock_acquired=true
-    trap release_lock EXIT
-  else
-    echo "ERROR: another deployment or maintenance operation holds the tool lock in '$NAMESPACE'." >&2
-    exit 1
-  fi
-}
 
 echo "  Setting up Qtile tools..."
 
@@ -44,23 +25,19 @@ namespace_state=$(kubectl get ns "$NAMESPACE" -o name --ignore-not-found 2>&1) |
   exit 1
 }
 [[ -n "$namespace_state" ]] || kubectl create ns "$NAMESPACE"
-acquire_lock
+acquire_tool_lock "$NAMESPACE" tool-maintenance
 
 # Never mutate shared tool state while a runner can accept work. Remove the
 # runner release first, then rerun this maintenance command.
-scale_sets=""
 scale_set_status=0
 scale_sets=$(kubectl -n "$NAMESPACE" get autoscalingrunnerset -o name --ignore-not-found 2>&1) || scale_set_status=$?
 if [[ "$scale_set_status" -ne 0 ]]; then
-  lower_scale_sets=${scale_sets,,}
-  case "$lower_scale_sets" in
-    *"notfound"*|*"not found"*|*"doesn't have a resource type"*|*"no matches for kind"*) scale_sets="" ;;
-    *)
-      echo "ERROR: cannot verify qtile runner scale sets; refusing tool maintenance." >&2
-      echo "$scale_sets" >&2
-      exit "$scale_set_status"
-      ;;
-  esac
+  if ! arc_runner_api_missing "$scale_sets"; then
+    echo "ERROR: cannot verify qtile runner scale sets; refusing tool maintenance." >&2
+    echo "$scale_sets" >&2
+    exit "$scale_set_status"
+  fi
+  scale_sets=""
 fi
 if [[ -n "$scale_sets" ]]; then
   echo "ERROR: qtile runner scale set is still installed; undeploy it before preparing shared tools." >&2
@@ -156,53 +133,12 @@ for toolchain in stable nightly; do
     fi
 done
 
-# 4.2 Install cargo-binstall if not present
-echo " Checking for cargo-binstall installation..."
-if kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "ls /opt/hostedtoolcache/cargo/bin/cargo-binstall" >/dev/null 2>&1; then
-    echo " cargo-binstall is already installed."
-else
-    echo " Installing cargo-binstall..."
-    kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "
-      set -euo pipefail
-      tmpdir=\$(mktemp -d)
-      trap 'rm -rf \"\$tmpdir\"' EXIT
-      curl -fL -o \"\$tmpdir/cargo-binstall.tgz\" 'https://github.com/cargo-bins/cargo-binstall/releases/download/v$BINSTALL_VERSION/cargo-binstall-x86_64-unknown-linux-gnu.tgz'
-      printf '%s  %s\\n' '$BINSTALL_SHA256' \"\$tmpdir/cargo-binstall.tgz\" | sha256sum --check --status
-      tar xzf \"\$tmpdir/cargo-binstall.tgz\" -C \"\$tmpdir\"
-      install -m 755 \"\$tmpdir/cargo-binstall\" /opt/hostedtoolcache/cargo/bin/
-    "
-    echo " cargo-binstall installation complete."
-fi
-
-# 4.3 Install cargo-tarpaulin if not present
-echo " Checking for cargo-tarpaulin installation..."
-if kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "ls /opt/hostedtoolcache/cargo/bin/cargo-tarpaulin" >/dev/null 2>&1; then
-    echo " cargo-tarpaulin is already installed."
-else
-    echo " Installing cargo-tarpaulin..."
-    kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "
-      set -euo pipefail
-      tmpdir=\$(mktemp -d)
-      trap 'rm -rf \"\$tmpdir\"' EXIT
-      curl -fL -o \"\$tmpdir/cargo-tarpaulin.tar.gz\" 'https://github.com/xd009642/tarpaulin/releases/download/$TARPAULIN_VERSION/cargo-tarpaulin-x86_64-unknown-linux-gnu.tar.gz'
-      printf '%s  %s\\n' '$TARPAULIN_SHA256' \"\$tmpdir/cargo-tarpaulin.tar.gz\" | sha256sum --check --status
-      tar xzf \"\$tmpdir/cargo-tarpaulin.tar.gz\" -C \"\$tmpdir\"
-      install -m 755 \"\$tmpdir/cargo-tarpaulin\" /opt/hostedtoolcache/cargo/bin/
-    "
-    echo " cargo-tarpaulin installation complete."
-fi
-
-# 4.4 Install sccache and cargo-llvm-cov from GitHub release tarballs.
-# Pre-warm these into the PVC so the qtile-cmd-client CI prepare job's
-# `cargo binstall -y sccache cargo-llvm-cov` is a no-op fast path.
-# We download release tarballs directly because cargo-binstall has been
-# observed to log "INFO Done in <Ns>" without actually writing the binaries
-# to disk -- the CI then dies later with "sccache: command not found".
-# Extracting to a tmpdir and copying the binary fails loudly on any breakage.
+# Install pinned GitHub release binaries into the shared cache.
 install_release_bin() {
     local bin=$1 url=$2 sha256=$3
+    local destination="/opt/hostedtoolcache/${4:-cargo}/bin"
     echo " Checking for $bin installation..."
-    if kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "test -x /opt/hostedtoolcache/cargo/bin/$bin" >/dev/null 2>&1; then
+    if kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "test -x $destination/$bin" >/dev/null 2>&1; then
         echo " $bin is already installed."
         return
     fi
@@ -217,11 +153,18 @@ install_release_bin() {
         tar xzf \"\$archive\" -C \"\$tmp\"
         src=\$(find \"\$tmp\" -type f -name '$bin' -executable -print -quit)
         [ -n \"\$src\" ] || { echo 'binary $bin not found in release tarball' >&2; exit 1; }
-        install -m 0755 \"\$src\" /opt/hostedtoolcache/cargo/bin/$bin
+        mkdir -p \"$destination\"
+        install -m 0755 \"\$src\" $destination/$bin
     "
     echo " $bin installation complete."
 }
 
+install_release_bin cargo-binstall \
+    "https://github.com/cargo-bins/cargo-binstall/releases/download/v$BINSTALL_VERSION/cargo-binstall-x86_64-unknown-linux-gnu.tgz" \
+    "$BINSTALL_SHA256"
+install_release_bin cargo-tarpaulin \
+    "https://github.com/xd009642/tarpaulin/releases/download/$TARPAULIN_VERSION/cargo-tarpaulin-x86_64-unknown-linux-gnu.tar.gz" \
+    "$TARPAULIN_SHA256"
 install_release_bin sccache \
     "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
     "$SCCACHE_SHA256"
@@ -229,26 +172,8 @@ install_release_bin cargo-llvm-cov \
     "https://github.com/taiki-e/cargo-llvm-cov/releases/download/${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
     "$CARGO_LLVM_COV_SHA256"
 
-# 5. Install uv if not present
-echo "  Checking for uv installation..."
-if kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "ls /opt/hostedtoolcache/uv/bin/uv" >/dev/null 2>&1; then
-    echo " uv is already installed."
-else
-    echo " Installing uv..."
-    kubectl -n "$NAMESPACE" exec "$POD_NAME" -- bash -c "
-      set -euo pipefail
-      tmpdir=\$(mktemp -d)
-      trap 'rm -rf \"\$tmpdir\"' EXIT
-      archive=\"\$tmpdir/uv.tar.gz\"
-      curl -fLsS -o \"\$archive\" 'https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz'
-      printf '%s  %s\\n' '$UV_SHA256' \"\$archive\" | sha256sum --check --status
-      mkdir -p /opt/hostedtoolcache/uv/bin
-      tar xzf \"\$archive\" -C \"\$tmpdir\"
-      src=\$(find \"\$tmpdir\" -type f -name uv -executable -print -quit)
-      [ -n \"\$src\" ] || { echo 'uv binary not found in release tarball' >&2; exit 1; }
-      install -m 0755 \"\$src\" /opt/hostedtoolcache/uv/bin/uv
-    "
-    echo " uv installation complete."
-fi
+install_release_bin uv \
+    "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" \
+    "$UV_SHA256" uv
 
 echo " Tool setup finished."

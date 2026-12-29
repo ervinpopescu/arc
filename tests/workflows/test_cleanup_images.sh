@@ -34,7 +34,7 @@ if [[ "${1:-}" != api ]]; then
   exit 2
 fi
 shift
-if printf '%s\n' "$*" | grep -Fq -- '--method DELETE'; then
+if grep -Fq -- '--method DELETE' <<<"$*"; then
   id=${*: -1}
   printf 'delete:%s\n' "$id" >> "${GH_LOG:?}"
   case "${GH_MODE:-success}" in
