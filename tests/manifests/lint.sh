@@ -23,7 +23,7 @@ CHART_PATH="$TEMP_CHART_DIR/gha-runner-scale-set"
 # namespace as the scale set and applied before its Helm release.
 base_pvc_namespace=$(awk '$1 == "namespace:" { print $2; exit }' runners/base/manifests/tool-cache-pvc.yaml)
 base_runner_namespace=$(awk -F'"' '/namespaceOverride:/ { print $2; exit }' runners/base/values.runner-set.yaml)
-pvc_apply_line=$(grep -nF 'TOOLCACHE_PVC_YAML' scripts/minikube/deploy.sh | grep -F 'kubectl' | cut -d: -f1 | head -1 || true)
+pvc_apply_line=$(awk '/kubectl/ && /TOOLCACHE_PVC_YAML/ { print NR; exit }' scripts/minikube/deploy.sh)
 runner_install_line=$(grep -nF "helm_install \"\$RUNNER_INSTALLATION_NAME\"" scripts/minikube/deploy.sh | cut -d: -f1 || true)
 if [[ "$base_pvc_namespace" != "$base_runner_namespace" || -z "$pvc_apply_line" || -z "$runner_install_line" || "$pvc_apply_line" -ge "$runner_install_line" ]]; then
     echo " Tool-cache PVC must match the base runner namespace and be applied before the runner chart."
@@ -48,15 +48,14 @@ run_lint() {
     return "$lint_status"
 }
 
-# Check Base Runner
-run_lint "Base Runner" "runners/base/values.runner-set.yaml"
-
-# Check Qtile Runner
-run_lint "Qtile Runner" "runners/qtile/values.runner-set.yaml"
-
 # Kubernetes hooks share the work claim with job pods. Minikube hostpath
 # ignores fsGroup, so keep the permission fix with the claim.
 for values in runners/*/values.runner-set.yaml; do
+    runner=${values#runners/}
+    runner=${runner%%/*}
+    run_lint "$runner" "$values"
+    helm template "$runner" "$CHART_PATH" --values "$values" > /dev/null
+
     python3 - "$values" <<'PY'
 import sys
 import yaml
@@ -102,11 +101,6 @@ for volume in spec.get("volumes", []):
             sys.exit(f"{path}: emptyDir volume {volume['name']} must set sizeLimit")
 PY
 done
-
-# Template check
-echo " Verifying template substitution..."
-helm template base "$CHART_PATH" --values runners/base/values.runner-set.yaml > /dev/null
-helm template qtile "$CHART_PATH" --values runners/qtile/values.runner-set.yaml > /dev/null
 
 echo " Verifying VPA infrastructure deployment..."
 VPA_DEPLOY_OUTPUT=$(make --no-print-directory -n deploy-vpa)

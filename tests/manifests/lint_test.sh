@@ -11,6 +11,8 @@ cat >"$FAKE_BIN/helm" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 
+printf '%s\n' "$*" >> "$HELM_LOG"
+
 case "${1:-}" in
     pull)
         shift
@@ -47,7 +49,7 @@ chmod +x "$FAKE_BIN/helm"
 run_lint() {
     local mode=$1
     local output=$2
-    LINT_MODE="$mode" PATH="$FAKE_BIN:$PATH" "$ROOT_DIR/tests/manifests/lint.sh" >"$output" 2>&1
+    HELM_LOG="$TEMP_DIR/helm.log" LINT_MODE="$mode" PATH="$FAKE_BIN:$PATH" "$ROOT_DIR/tests/manifests/lint.sh" >"$output" 2>&1
 }
 
 failure_output="$TEMP_DIR/failure-output"
@@ -63,6 +65,7 @@ if grep -q "cannot overwrite table with non table for githubConfigSecret" "$fail
 fi
 grep -q "Error: invalid values" "$failure_output"
 
+: > "$TEMP_DIR/helm.log"
 warning_output="$TEMP_DIR/warning-output"
 if ! run_lint warning "$warning_output"; then
     cat "$warning_output"
@@ -76,6 +79,13 @@ if grep -q "cannot overwrite table with non table for githubConfigSecret" "$warn
 fi
 grep -q "Manifests passed linting." "$warning_output"
 
+for values in runners/*/values.runner-set.yaml; do
+    runner=${values#runners/}
+    runner=${runner%%/*}
+    grep -Eq "^lint .+ --values $values$" "$TEMP_DIR/helm.log"
+    grep -Eq "^template $runner .+ --values $values$" "$TEMP_DIR/helm.log"
+done
+
 # Each runner set must chown the work claim to the runner user and mount it in
 # the runner container.
 fixture="$TEMP_DIR/repo"
@@ -83,7 +93,7 @@ assert_values_rejected() {
     local expression=$1 expected=$2 target=${3:-runners/qtile/values.runner-set.yaml} output="$TEMP_DIR/values-output"
     rm -rf "$fixture"
     mkdir -p "$fixture/scripts/minikube"
-    cp -r "$ROOT_DIR/runners" "$ROOT_DIR/Makefile" "$fixture/"
+    cp -R "$ROOT_DIR/runners" "$ROOT_DIR/Makefile" "$fixture/"
     cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$fixture/scripts/minikube/"
     sed -i "$expression" "$fixture/$target"
     if (cd "$fixture" && run_lint warning "$output") ||
