@@ -11,13 +11,17 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/../lib/load-config.sh"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/../lib/k8s-lock.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/k8s-pvc.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/k8s-deploy.sh"
 load_project_config "$SCRIPT_DIR/../.."
 # shellcheck source=/dev/null
 source "$1"
 
 export MINIKUBE_HOME="${MINIKUBE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/minikube}"
 
-KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"
 # --- Cluster bootstrap ---
 # Cluster bootstrap is owned by the `ensure-cluster` Make target.  Running
 # `minikube start` here on an already-up cluster triggers minikube's
@@ -84,7 +88,7 @@ ensure_nodes
 # --- Helm registry auth ---
 if [[ -n "$GITHUB_TOKEN" ]]; then
   echo "Logging into ghcr.io for Helm..."
-  echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$(git config user.name 2>/dev/null || echo x-token)" --password-stdin 2>&1
+  printf '%s\n' "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$(git config user.name 2>/dev/null || echo x-token)" --password-stdin 2>&1
   echo
 fi
 
@@ -229,6 +233,10 @@ configure_coredns
 # --- Controller chart ---
 INSTALLATION_NAME=$(prompt "Helm release name for controller chart" "$DEFAULT_ARC_INSTALLATION_NAME" "INSTALLATION_NAME")
 NAMESPACE=$(prompt "Systems namespace (controller ns)" "$DEFAULT_ARC_NAMESPACE" "NAMESPACE")
+RUNNER_INSTALLATION_NAME=$(prompt "Helm release name for runner chart" "$DEFAULT_RUNNERSET_INSTALLATION_NAME" "RUNNER_INSTALLATION_NAME")
+RUNNER_NAMESPACE=$(prompt "Runners namespace" "$DEFAULT_RUNNERS_NAMESPACE" "RUNNER_NAMESPACE")
+OVERRIDES_PATH=$(prompt "Overrides path" "$DEFAULT_OVERRIDES_PATH" "OVERRIDES_PATH")
+validate_runner_namespace "$RUNNER_NAMESPACE" "$OVERRIDES_PATH" "${TOOLCACHE_PVC_YAML:-}"
 
 helm_install "$INSTALLATION_NAME" "$NAMESPACE" \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller \
@@ -236,9 +244,6 @@ helm_install "$INSTALLATION_NAME" "$NAMESPACE" \
   "--set nodeSelector.node-role=system"
 
 # --- Runner chart ---
-RUNNER_INSTALLATION_NAME=$(prompt "Helm release name for runner chart" "$DEFAULT_RUNNERSET_INSTALLATION_NAME" "RUNNER_INSTALLATION_NAME")
-RUNNER_NAMESPACE=$(prompt "Runners namespace" "$DEFAULT_RUNNERS_NAMESPACE" "RUNNER_NAMESPACE")
-
 kubectl --context "$KUBE_CONTEXT" get ns "$RUNNER_NAMESPACE" >/dev/null 2>&1 || kubectl --context "$KUBE_CONTEXT" create ns "$RUNNER_NAMESPACE"
 acquire_tool_lock "$RUNNER_NAMESPACE" runner-deploy
 
@@ -247,7 +252,7 @@ acquire_tool_lock "$RUNNER_NAMESPACE" runner-deploy
 # require a PVC (for example, job-applier).
 if [[ -n "${TOOLCACHE_PVC_YAML:-}" ]]; then
   echo "Applying tool-cache PVC..."
-  kubectl --context "$KUBE_CONTEXT" apply -f "$TOOLCACHE_PVC_YAML"
+  ensure_tool_cache_pvc "$TOOLCACHE_PVC_YAML" "$RUNNER_NAMESPACE"
   echo
 fi
 
@@ -258,21 +263,11 @@ if [[ -z "$GITHUB_TOKEN" ]]; then
 fi
 SECRET_NAME=$(prompt "Kubernetes secret name" "$DEFAULT_SECRET_NAME" "SECRET_NAME")
 
-kubectl --context "$KUBE_CONTEXT" apply -f - <<EOF
-apiVersion: v1
-kind: Secret
-metadata:
-  name: ${SECRET_NAME}
-  namespace: ${RUNNER_NAMESPACE}
-stringData:
-  github_token: ${GITHUB_TOKEN}
-EOF
+apply_github_secret "$SECRET_NAME" "$RUNNER_NAMESPACE"
 echo "Created/updated secret: ${SECRET_NAME} in namespace ${RUNNER_NAMESPACE}"
 echo
 
 # --- Runner values override ---
-OVERRIDES_PATH=$(prompt "Overrides path" "$DEFAULT_OVERRIDES_PATH" "OVERRIDES_PATH")
-
 helm_install "$RUNNER_INSTALLATION_NAME" "$RUNNER_NAMESPACE" \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
   "$OVERRIDES_PATH" \
