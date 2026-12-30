@@ -10,7 +10,7 @@ load_project_config "$SCRIPT_DIR/../.."
 
 NAMESPACE="qtile-runners"
 POD_NAME="debug"
-KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"
 kubectl() { command kubectl --context "$KUBE_CONTEXT" "$@"; }
 
 namespace_state=$(kubectl get ns "$NAMESPACE" -o name --ignore-not-found 2>&1) || {
