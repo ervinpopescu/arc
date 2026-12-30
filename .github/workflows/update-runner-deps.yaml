@@ -19,6 +19,8 @@ jobs:
 
       - name: Fetch latest versions
         id: versions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -27,6 +29,7 @@ jobs:
             local tag
 
             tag=$(curl -fsSL \
+              -H "Authorization: Bearer ${GITHUB_TOKEN:?}" \
               "https://api.github.com/repos/$repository/releases/latest" \
               | jq -er '.tag_name')
             tag=${tag#v}
