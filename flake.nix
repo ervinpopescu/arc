@@ -135,6 +135,7 @@
               tests/manifests/lint_test.sh \
               tests/audit/test_findings.sh \
               tests/audit/test_maintenance_units.sh \
+              tests/cluster/test_cluster_scripts.sh \
               tests/images/test_images_missing.sh \
               tests/workflows/test_cleanup_images.sh \
               --replace-quiet '#!/usr/bin/env bash' '#!${pkgs.bash}/bin/bash' \
@@ -143,6 +144,7 @@
             export HOME="$(mktemp -d)"
             bash tests/manifests/lint_test.sh
             bash tests/audit/test_findings.sh
+            bash tests/cluster/test_cluster_scripts.sh
             bash tests/audit/test_maintenance_units.sh
             bash tests/images/test_images_missing.sh
             bash tests/workflows/test_cleanup_images.sh
