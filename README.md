@@ -107,15 +107,18 @@ make undeploy-qtile   # Uninstall runner set (preserves shared controller)
 make cleanup-base    # Force-delete stuck namespace
 ```
 
-## Multi-node Setup
+## Multi-node Setup (Minikube)
 
-Both runner sets are configured for 2 nodes with Calico CNI by default (`MIN_NODES=2`, `MINIKUBE_CNI=calico` in `runners/*/defaults.sh`). The deploy script adds worker nodes automatically using `minikube node add`. Before deploying runner sets, node roles are reconciled from Kubernetes control-plane labels: control-plane nodes are marked `node-role=system`, while non-control-plane nodes without an existing system/worker role are marked `node-role=worker`. This keeps Qtile's `nodeSelector` matched to worker nodes without relying on generated Minikube node names; system-role nodes are left untouched.
-
-To use a single node, set `MIN_NODES=1` in the relevant `defaults.sh`.
+Minikube deployments default to 2 nodes with Calico CNI (`MIN_NODES=2`, `MINIKUBE_CNI=calico` in `runners/*/defaults.sh`). When `CLUSTER_RUNTIME=minikube` (the default), `make` dispatches to `scripts/minikube/`, which adds worker nodes via `minikube node add`, reconciles `node-role` labels, and configures CoreDNS. Set `MIN_NODES=1` in the relevant `defaults.sh` for single-node Minikube.
 
 ## Driver & Cluster Configuration
 
-Cluster settings live in `runners/*/defaults.sh` and are consumed by `scripts/minikube/deploy.sh`:
+`Makefile` supports two runtimes selected by `CLUSTER_RUNTIME` (`minikube` by default, or `k3s` automatically when `KUBE_CONTEXT` starts with `k3s`):
+
+- **Minikube (`CLUSTER_RUNTIME=minikube`)**: dispatches to `scripts/minikube/` using `DEFAULT_MINIKUBE_PROFILE` (default `prod`). Setting both `KUBE_CONTEXT` and `DEFAULT_MINIKUBE_PROFILE` to different values fails fast.
+- **Single-node k3s (`CLUSTER_RUNTIME=k3s` or `KUBE_CONTEXT=k3s-*`)**: dispatches to cluster-agnostic `scripts/cluster/` using `KUBE_CONTEXT` and `KUBECONFIG`, verifies reachability via `kubectl`, relies on k3s built-in `metrics-server`, and creates `ReadWriteOnce` tool-cache PVCs (existing compatible `ReadWriteMany` PVCs are preserved).
+
+Cluster settings live in `runners/*/defaults.sh`:
 
 | Variable | Default | Description |
 |----------|---------|-------------|

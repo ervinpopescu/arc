@@ -92,8 +92,9 @@ fixture="$TEMP_DIR/repo"
 assert_values_rejected() {
     local expression=$1 expected=$2 target=${3:-runners/qtile/values.runner-set.yaml} output="$TEMP_DIR/values-output"
     rm -rf "$fixture"
-    mkdir -p "$fixture/scripts/minikube"
+    mkdir -p "$fixture/scripts/cluster" "$fixture/scripts/minikube"
     cp -R "$ROOT_DIR/runners" "$ROOT_DIR/Makefile" "$fixture/"
+    cp "$ROOT_DIR/scripts/cluster/deploy.sh" "$fixture/scripts/cluster/"
     cp "$ROOT_DIR/scripts/minikube/deploy.sh" "$fixture/scripts/minikube/"
     sed -i "$expression" "$fixture/$target"
     if (cd "$fixture" && run_lint warning "$output") ||
@@ -118,5 +119,25 @@ for light in infotb job-applier sftp-viewer; do
         "must not set ephemeral-storage limit without a runner limit" \
         "runners/$light/values.runner-set.yaml"
 done
+
+# Single-node k3s guards: chart version parity, ReadWriteOnce PVCs, and no node-role selectors.
+assert_values_rejected 's/ARC_CHART_VERSION="[^"]*"/ARC_CHART_VERSION="0.99.0"/' \
+    "ARC chart version mismatch" \
+    "scripts/cluster/deploy.sh"
+assert_values_rejected 's/ReadWriteOnce/ReadWriteMany/' \
+    "ReadWriteMany is not supported" \
+    "runners/qtile/manifests/tool-cache-pvc.yaml"
+assert_values_rejected 's/ReadWriteOnce/ReadWriteMany/' \
+    "ReadWriteMany is not supported" \
+    "runners/base/manifests/tool-cache-pvc.yaml"
+assert_values_rejected '/securityContext:/i\    nodeSelector:\n      node-role: worker' \
+    "node-role selector is incompatible" \
+    "runners/qtile/values.runner-set.yaml"
+assert_values_rejected '/serviceAccountName: prometheus/a\      nodeSelector:\n        node-role: system' \
+    "node-role selector is incompatible" \
+    "runners/base/manifests/prometheus-lite.yaml"
+assert_values_rejected '/gha-runner-scale-set-controller/a\  "" "--set nodeSelector.node-role=system"' \
+    "node-role selector is incompatible" \
+    "scripts/cluster/deploy.sh"
 
 echo "Lint wrapper regression checks passed."

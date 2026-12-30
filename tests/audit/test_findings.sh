@@ -1,32 +1,61 @@
 #!/usr/bin/env bash
-# Static grep patterns and negative assertions intentionally use literal forms.
-# shellcheck disable=SC2016,SC2251
+# Static grep patterns intentionally use literal forms.
+# shellcheck disable=SC2016
 set -euo pipefail
+unset KUBE_CONTEXT DEFAULT_MINIKUBE_PROFILE CLUSTER_RUNTIME
 
 ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 DEPLOY="$ROOT_DIR/scripts/minikube/deploy.sh"
 UNDEPLOY="$ROOT_DIR/scripts/minikube/undeploy.sh"
+CLUSTER_DEPLOY="$ROOT_DIR/scripts/cluster/deploy.sh"
+CLUSTER_UNDEPLOY="$ROOT_DIR/scripts/cluster/undeploy.sh"
+CLUSTER_CLEANUP="$ROOT_DIR/scripts/cluster/cleanup-ns.sh"
 MAKEFILE="$ROOT_DIR/Makefile"
 
 # Context and chart pinning must be explicit at every Kubernetes/Helm boundary.
-grep -Fq 'KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"' "$DEPLOY"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$DEPLOY"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$CLUSTER_DEPLOY"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$CLUSTER_UNDEPLOY"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$CLUSTER_CLEANUP"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$ROOT_DIR/scripts/arc/setup-qtile-tools.sh"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$ROOT_DIR/scripts/arc/ensure-qtile-tools.sh"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh"
+grep -Fq 'KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"' "$ROOT_DIR/tests/cluster/verify_health.sh"
 grep -Fq 'load_project_config' "$DEPLOY"
+grep -Fq 'load_project_config' "$CLUSTER_DEPLOY"
+grep -Fq 'load_project_config' "$CLUSTER_UNDEPLOY"
+grep -Fq 'load_project_config' "$CLUSTER_CLEANUP"
 grep -Fq 'load_project_config' "$ROOT_DIR/scripts/arc/setup-qtile-tools.sh"
 grep -Fq 'load_project_config' "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh"
-grep -Fq 'load_project_config' "$ROOT_DIR/scripts/minikube/cleanup-ns.sh"
-grep -Fq 'load_project_config' "$UNDEPLOY"
-! grep -Fq 'export $(grep -v' "$DEPLOY"
+grep -Fq 'cluster/cleanup-ns.sh' "$ROOT_DIR/scripts/minikube/cleanup-ns.sh"
+grep -Fq 'cluster/undeploy.sh' "$UNDEPLOY"
+assert_no_match() {
+  if grep "$@"; then
+    echo "ERROR: unexpected match for: grep $*" >&2
+    exit 1
+  fi
+}
+
+assert_no_match -Fq 'export $(grep -v' "$DEPLOY"
+assert_no_match -Fq 'export $(grep -v' "$CLUSTER_DEPLOY"
+assert_no_match -rnE '(^|[[:space:]])minikube([[:space:]]|$)' "$ROOT_DIR/scripts/cluster/"
+assert_no_match -rnE 'node-role[:=]' "$ROOT_DIR/scripts/cluster/" "$ROOT_DIR/runners/"
+assert_no_match -rnF 'ReadWriteMany' "$ROOT_DIR/runners/"
 grep -Fq 'minikube start -p "$$profile" --keep-context' "$MAKEFILE"
 grep -Fq 'helm --kube-context "$KUBE_CONTEXT" diff upgrade' "$DEPLOY"
+grep -Fq 'helm --kube-context "$KUBE_CONTEXT" diff upgrade' "$CLUSTER_DEPLOY"
 grep -Fq -- '--version "$ARC_CHART_VERSION"' "$DEPLOY"
+grep -Fq -- '--version "$ARC_CHART_VERSION"' "$CLUSTER_DEPLOY"
 grep -Fq 'readonly ARC_CHART_VERSION="0.14.2"' "$DEPLOY"
+grep -Fq 'readonly ARC_CHART_VERSION="0.14.2"' "$CLUSTER_DEPLOY"
 grep -Fq 'if [[ -n "${TOOLCACHE_PVC_YAML:-}" ]]' "$DEPLOY"
-! grep -Fq 'export TOOLCACHE_PVC_YAML="./runners/base/tool-cache-pvc.yaml"' "$DEPLOY"
+grep -Fq 'if [[ -n "${TOOLCACHE_PVC_YAML:-}" ]]' "$CLUSTER_DEPLOY"
+assert_no_match -Fq 'export TOOLCACHE_PVC_YAML="./runners/base/tool-cache-pvc.yaml"' "$DEPLOY"
 for defaults in base qtile job-applier sftp-viewer infotb archnet-cfg; do
   grep -q '^export DEFAULT_RUNNERSET_INSTALLATION_NAME=' "$ROOT_DIR/runners/$defaults/defaults.sh"
 done
 for defaults in job-applier sftp-viewer infotb archnet-cfg; do
-  ! grep -q 'TOOLCACHE_PVC_YAML' "$ROOT_DIR/runners/$defaults/defaults.sh"
+  assert_no_match -q 'TOOLCACHE_PVC_YAML' "$ROOT_DIR/runners/$defaults/defaults.sh"
 done
 for defaults in base qtile job-applier sftp-viewer infotb archnet-cfg; do
   selected=$(DEFAULT_MINIKUBE_PROFILE=staging bash -c "source '$ROOT_DIR/runners/$defaults/defaults.sh'; printf '%s' \"\$DEFAULT_MINIKUBE_PROFILE\"")
@@ -34,7 +63,7 @@ for defaults in base qtile job-applier sftp-viewer infotb archnet-cfg; do
 done
 
 # Shared controller and tool data are protected from runner teardown/jobs.
-grep -Fq 'REMOVE_CONTROLLER' "$UNDEPLOY"
+grep -Fq 'REMOVE_CONTROLLER' "$CLUSTER_UNDEPLOY"
 grep -Fq 'readOnly: true' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
 grep -Fq 'name: prepared-tool-cache' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
 grep -Fq 'emptyDir:' "$ROOT_DIR/runners/qtile/values.runner-set.yaml"
@@ -52,7 +81,7 @@ grep -Fq 'make test-audit' "$WORKFLOW"
 grep -Fq 'actions/upload-artifact@v4' "$WORKFLOW"
 grep -Fq 'docker load --input runner-images.tar' "$WORKFLOW"
 publish_block=$(sed -n '/^  publish:/,$p' "$WORKFLOW")
-! grep -Fq 'docker/build-push-action' <<<"$publish_block"
+assert_no_match -Fq 'docker/build-push-action' <<<"$publish_block"
 python3 - "$WORKFLOW" <<'PY'
 import pathlib
 import sys
@@ -90,6 +119,12 @@ mode="${KUBE_MODE:-}"
 if [[ "$mode" == lock-held || "$mode" == runner-lock-held ]] && [[ "$*" == *"create configmap"* ]]; then
   exit 1
 fi
+if [[ " $* " == *" wait "* && " $* " == *" --ignore-not-found"* ]]; then
+  echo "ERROR: kubectl wait does not support --ignore-not-found" >&2; exit 2
+fi
+if [[ " $* " == *" delete "* && " $* " == *" --all "* && " $* " == *" --field-selector"* ]]; then
+  echo "ERROR: kubectl delete rejects --all with --field-selector" >&2; exit 2
+fi
 if [[ "$*" == *"get ns"* ]]; then
   case "$mode" in
     missing-ns) exit 0 ;;
@@ -97,7 +132,9 @@ if [[ "$*" == *"get ns"* ]]; then
       echo 'Error from server (Forbidden): namespaces is forbidden' >&2
       exit 1
       ;;
-    *) echo 'namespace/qtile-runners' ;;
+    *)
+      grep -Fq 'delete ns ' "${MOCK_LOG:?}" || echo 'namespace/qtile-runners'
+      ;;
   esac
 fi
 if [[ "$*" == *"get autoscalingrunnerset"* ]]; then
@@ -142,16 +179,16 @@ grep -Fq -- 'kubectl --context other' "$TEMP_DIR/success.log"
 # Missing namespace is idempotent and never runs Helm or creates a namespace.
 MOCK_LOG="$TEMP_DIR/missing-ns.log" PATH="$TEMP_DIR/bin:$PATH" KUBE_MODE=missing-ns FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
   bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null
-! grep -Fq 'helm ' "$TEMP_DIR/missing-ns.log"
-! grep -Fq 'create configmap' "$TEMP_DIR/missing-ns.log"
-! grep -Fq 'delete secret' "$TEMP_DIR/missing-ns.log"
+assert_no_match -Fq 'helm ' "$TEMP_DIR/missing-ns.log"
+assert_no_match -Fq 'create configmap' "$TEMP_DIR/missing-ns.log"
+assert_no_match -Fq 'delete secret' "$TEMP_DIR/missing-ns.log"
 # Unreachable/forbidden namespace lookup fails closed before Helm or deletion.
 if MOCK_LOG="$TEMP_DIR/ns-error.log" PATH="$TEMP_DIR/bin:$PATH" KUBE_MODE=ns-error FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
   bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
   echo "undeploy ignored a namespace lookup error" >&2
   exit 1
 fi
-! grep -Fq 'helm ' "$TEMP_DIR/ns-error.log"
+assert_no_match -Fq 'helm ' "$TEMP_DIR/ns-error.log"
 # Missing releases are ignored, while real failures preserve exit status and release the lock.
 MOCK_LOG="$TEMP_DIR/absent.log" PATH="$TEMP_DIR/bin:$PATH" HELM_MODE=absent FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
   bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null
@@ -163,28 +200,28 @@ if [[ "$err_status" -ne 7 ]]; then
   echo "undeploy failed with status $err_status instead of preserving Helm exit 7" >&2
   exit 1
 fi
-! grep -Fq 'delete secret' "$TEMP_DIR/error.log"
+assert_no_match -Fq 'delete secret' "$TEMP_DIR/error.log"
 grep -Fq 'delete configmap arc-tool-maintenance-lock' "$TEMP_DIR/error.log"
 if MOCK_LOG="$TEMP_DIR/mixed.log" PATH="$TEMP_DIR/bin:$PATH" HELM_MODE=mixed FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
   bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
   echo "undeploy accepted a mixed Helm error" >&2
   exit 1
 fi
-! grep -Fq 'delete secret' "$TEMP_DIR/mixed.log"
+assert_no_match -Fq 'delete secret' "$TEMP_DIR/mixed.log"
 if MOCK_LOG="$TEMP_DIR/multiline.log" PATH="$TEMP_DIR/bin:$PATH" HELM_MODE=multiline FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true \
   bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
   echo "undeploy accepted a multiline Helm error" >&2
   exit 1
 fi
-! grep -Fq 'delete secret' "$TEMP_DIR/multiline.log"
+assert_no_match -Fq 'delete secret' "$TEMP_DIR/multiline.log"
 # A held runner lock refuses undeploy before Helm or deletion commands.
 if MOCK_LOG="$TEMP_DIR/runner-lock.log" PATH="$TEMP_DIR/bin:$PATH" KUBE_MODE=runner-lock-held \
   FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true bash "$UNDEPLOY" "$TEMP_DIR/defaults.sh" >/dev/null 2>&1; then
   echo "undeploy ignored a held runner lock" >&2
   exit 1
 fi
-! grep -Fq 'helm uninstall' "$TEMP_DIR/runner-lock.log"
-! grep -Fq 'delete secret' "$TEMP_DIR/runner-lock.log"
+assert_no_match -Fq 'helm ' "$TEMP_DIR/runner-lock.log"
+assert_no_match -Fq 'delete secret' "$TEMP_DIR/runner-lock.log"
 # Tool setup refuses an installed scale set or active pod before touching the PVC/debug pod,
 # tolerates an absent ARC CRD on first deploy, and fails closed on inaccessible state.
 for fail_mode in scale-set runner-pod permission scale-set-error pod-permission ns-error; do
@@ -194,7 +231,7 @@ for fail_mode in scale-set runner-pod permission scale-set-error pod-permission 
     echo "tool setup accepted mode $fail_mode" >&2
     exit 1
   fi
-  ! grep -Fq ' apply ' "$TEMP_DIR/setup-$fail_mode.log"
+  assert_no_match -Fq ' apply ' "$TEMP_DIR/setup-$fail_mode.log"
 done
 (cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/setup-no-crd.log" KUBE_MODE=no-crd \
   PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
@@ -206,7 +243,7 @@ grep -Fq ' apply ' "$TEMP_DIR/setup-no-crd.log"
 (cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/repeat.log" KUBE_MODE=scale-set \
   PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
   ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1
-! grep -Fq ' apply ' "$TEMP_DIR/repeat.log"
+assert_no_match -Fq ' apply ' "$TEMP_DIR/repeat.log"
 (cd "$ROOT_DIR" && MOCK_LOG="$TEMP_DIR/first.log" KUBE_MODE=no-crd \
   PATH="$TEMP_DIR/bin:$PATH" DEFAULT_MINIKUBE_PROFILE=other \
   ./scripts/arc/ensure-qtile-tools.sh) >/dev/null 2>&1
@@ -236,17 +273,17 @@ fi
 # Qtile tool cleanup checks namespace state before creating a lock.
 MOCK_LOG="$TEMP_DIR/cleanup-missing-ns.log" KUBE_MODE=missing-ns PATH="$TEMP_DIR/bin:$PATH" \
   bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" </dev/null >/dev/null
-! grep -Fq 'create configmap' "$TEMP_DIR/cleanup-missing-ns.log"
-! grep -Fq 'delete ' "$TEMP_DIR/cleanup-missing-ns.log"
-! grep -Fq 'get autoscalingrunnerset' "$TEMP_DIR/cleanup-missing-ns.log"
-! grep -Fq 'get pods' "$TEMP_DIR/cleanup-missing-ns.log"
+assert_no_match -Fq 'create configmap' "$TEMP_DIR/cleanup-missing-ns.log"
+assert_no_match -Fq 'delete ' "$TEMP_DIR/cleanup-missing-ns.log"
+assert_no_match -Fq 'get autoscalingrunnerset' "$TEMP_DIR/cleanup-missing-ns.log"
+assert_no_match -Fq 'get pods' "$TEMP_DIR/cleanup-missing-ns.log"
 if MOCK_LOG="$TEMP_DIR/cleanup-ns-error.log" KUBE_MODE=ns-error PATH="$TEMP_DIR/bin:$PATH" \
   bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" </dev/null >/dev/null 2>&1; then
   echo "tool cleanup treated an inaccessible namespace as absent" >&2
   exit 1
 fi
-! grep -Fq 'create configmap' "$TEMP_DIR/cleanup-ns-error.log"
-! grep -Fq 'delete ' "$TEMP_DIR/cleanup-ns-error.log"
+assert_no_match -Fq 'create configmap' "$TEMP_DIR/cleanup-ns-error.log"
+assert_no_match -Fq 'delete ' "$TEMP_DIR/cleanup-ns-error.log"
 printf 'n\n' | MOCK_LOG="$TEMP_DIR/cleanup-normal.log" PATH="$TEMP_DIR/bin:$PATH" \
   bash "$ROOT_DIR/scripts/arc/cleanup-qtile-tools.sh" >/dev/null
 grep -Fq 'get ns qtile-runners' "$TEMP_DIR/cleanup-normal.log"
@@ -282,19 +319,31 @@ cat > "$LOCK_BIN/kubectl" <<'EOF'
 set -euo pipefail
 printf 'kubectl %s\n' "$*" >> "${MOCK_LOG:?}"
 state=${LOCK_STATE:?}
+if [[ " $* " == *" wait "* && " $* " == *" --ignore-not-found"* ]]; then
+  echo "ERROR: kubectl wait does not support --ignore-not-found" >&2; exit 2
+fi
+if [[ " $* " == *" delete "* && " $* " == *" --all "* && " $* " == *" --field-selector"* ]]; then
+  echo "ERROR: kubectl delete rejects --all with --field-selector" >&2; exit 2
+fi
 case "$*" in
-  *"get ns qtile-runners"*) echo namespace/qtile-runners ;;
+  *"get ns qtile-runners"*"metadata.name"*)
+    [[ -e "$state/terminating" ]] && echo "qtile-runners|Terminating" || echo "qtile-runners|Active" ;;
+  *"get ns qtile-runners"*"status.phase"*)
+    [[ -e "$state/terminating" ]] && echo Terminating || echo Active ;;
+  *"get ns qtile-runners"*) [[ -e "$state/deleted" ]] || echo namespace/qtile-runners ;;
   *"create configmap arc-tool-maintenance-lock"*)
     if [[ -e "$state/lock" ]]; then exit 1; fi
     touch "$state/lock"
     ;;
   *"delete ns qtile-runners"*)
+    touch "$state/terminating"
     echo 'namespace deletion blocked by finalizer' >&2
     exit 1
     ;;
+  *"wait --for=delete ns/qtile-runners"*) touch "$state/deleted" ;;
   *"api-resources"*) printf 'configmaps\n' ;;
   *"get configmaps"*) printf 'configmap/arc-tool-maintenance-lock\nconfigmap/arbitrary\n' ;;
-  *"delete configmap --all"*)
+  *"delete configmap --field-selector"*)
     [[ "$*" == *'metadata.name!=arc-tool-maintenance-lock'* ]] || exit 1
     ;;
   *"delete configmap arc-tool-maintenance-lock"*) rm -f "$state/lock" ;;
@@ -308,15 +357,19 @@ printf 'y\n' | \
 # The fallback cleans ordinary resources, excludes the lock, and releases it only after namespace teardown.
 grep -Fq 'delete all --all --ignore-not-found' "$LOCK_LOG"
 grep -Fq 'delete pvc --all --ignore-not-found' "$LOCK_LOG"
-grep -Fq 'delete configmap --all --ignore-not-found --field-selector metadata.name!=arc-tool-maintenance-lock' "$LOCK_LOG"
+grep -Fq 'delete configmap --field-selector metadata.name!=arc-tool-maintenance-lock --ignore-not-found' "$LOCK_LOG"
 grep -Fq 'delete secret --all --ignore-not-found' "$LOCK_LOG"
 grep -Fq 'delete serviceaccount --all --ignore-not-found' "$LOCK_LOG"
 namespace_delete_line=$(grep -n 'delete ns qtile-runners' "$LOCK_LOG" | head -n1 | cut -d: -f1)
 lock_release_line=$(grep -n 'delete configmap arc-tool-maintenance-lock' "$LOCK_LOG" | tail -n1 | cut -d: -f1)
 [[ "$lock_release_line" -gt "$namespace_delete_line" ]]
 # Namespace cleanup can acquire the lock again after the fallback completed and released it.
-printf 'n\n' | MOCK_LOG="$TEMP_DIR/namespace-lock-reacquire.log" LOCK_STATE="$LOCK_STATE" \
-  PATH="$LOCK_BIN:$TEMP_DIR/bin:$PATH" bash "$ROOT_DIR/scripts/minikube/cleanup-ns.sh" qtile-runners >/dev/null
+rm -f "$LOCK_STATE/terminating" "$LOCK_STATE/deleted"
+if printf 'n\n' | MOCK_LOG="$TEMP_DIR/namespace-lock-reacquire.log" LOCK_STATE="$LOCK_STATE" \
+  PATH="$LOCK_BIN:$TEMP_DIR/bin:$PATH" bash "$ROOT_DIR/scripts/minikube/cleanup-ns.sh" qtile-runners >/dev/null; then
+  echo "cleanup-ns must exit non-zero on cancellation" >&2
+  exit 1
+fi
 
 grep -Fq 'create configmap arc-tool-maintenance-lock' "$TEMP_DIR/namespace-lock-reacquire.log"
 grep -Fq 'delete configmap arc-tool-maintenance-lock' "$TEMP_DIR/namespace-lock-reacquire.log"
@@ -460,14 +513,15 @@ cat > "$MAKE_FIXTURE/scripts/arc/cleanup-qtile-tools.sh" <<EOF
 #!/usr/bin/env bash
 source "$MAKE_FIXTURE/scripts/lib/load-config.sh"
 load_project_config "$MAKE_FIXTURE"
-printf 'cleanup:%s\\n' "\${DEFAULT_MINIKUBE_PROFILE:-unset}" >> "$MAKE_LOG"
-kubectl --context "\${DEFAULT_MINIKUBE_PROFILE}" get ns
+ctx="\${KUBE_CONTEXT:-\${DEFAULT_MINIKUBE_PROFILE:-unset}}"
+printf 'cleanup:%s\\n' "\$ctx" >> "$MAKE_LOG"
+kubectl --context "\$ctx" get ns
 EOF
 chmod +x "$MAKE_BIN"/* "$MAKE_FIXTURE/scripts"/{minikube,arc}/*.sh "$MAKE_FIXTURE/scripts/minikube/label-runner-nodes.py"
 DEFAULT_MINIKUBE_PROFILE=other PATH="$MAKE_BIN:$PATH" MAKE_LOG="$MAKE_LOG" \
   make --no-print-directory -s -C "$MAKE_FIXTURE" \
   DEFAULTS=runners/qtile/defaults.sh deploy-qtile cleanup-qtile-tools >/dev/null
-! grep -Fq ':other' "$MAKE_LOG"
+assert_no_match -Fq ':other' "$MAKE_LOG"
 grep -Fq -- '--keep-context' "$MAKE_LOG"
 for boundary in minikube kubectl helm label harden setup deploy cleanup; do
   grep -Eq "^${boundary}:.*:staging$|^${boundary}:staging$" "$MAKE_LOG"
@@ -477,8 +531,8 @@ DEFAULT_MINIKUBE_PROFILE=ambient PATH="$MAKE_BIN:$PATH" MAKE_LOG="$MAKE_LOG" \
   make --no-print-directory -s -C "$MAKE_FIXTURE" \
   DEFAULTS=runners/qtile/defaults.sh DEFAULT_MINIKUBE_PROFILE=explicit \
   deploy-qtile cleanup-qtile-tools >/dev/null
-! grep -Fq ':staging' "$MAKE_LOG"
-! grep -Fq ':ambient' "$MAKE_LOG"
+assert_no_match -Fq ':staging' "$MAKE_LOG"
+assert_no_match -Fq ':ambient' "$MAKE_LOG"
 for boundary in minikube kubectl helm label harden setup deploy cleanup; do
   grep -Eq "^${boundary}:.*:explicit$|^${boundary}:explicit$" "$MAKE_LOG"
 done
@@ -492,8 +546,8 @@ DIRECT_FIXTURE="$TEMP_DIR/direct-fixture"
 DIRECT_BIN="$TEMP_DIR/direct-bin"
 DIRECT_LOG="$TEMP_DIR/direct.log"
 mkdir -p "$DIRECT_FIXTURE/scripts/arc" "$DIRECT_FIXTURE/scripts/minikube" \
-  "$DIRECT_FIXTURE/scripts/lib" "$DIRECT_FIXTURE/runners/qtile" \
-  "$DIRECT_FIXTURE/tests/cluster" "$DIRECT_BIN"
+  "$DIRECT_FIXTURE/scripts/cluster" "$DIRECT_FIXTURE/scripts/lib" \
+  "$DIRECT_FIXTURE/runners/qtile/manifests" "$DIRECT_FIXTURE/tests/cluster" "$DIRECT_BIN"
 cp "$ROOT_DIR/scripts/lib/"*.sh "$DIRECT_FIXTURE/scripts/lib/"
 for script in setup-qtile-tools cleanup-qtile-tools; do
   cp "$ROOT_DIR/scripts/arc/$script.sh" "$DIRECT_FIXTURE/scripts/arc/$script.sh"
@@ -501,10 +555,14 @@ done
 for script in undeploy cleanup-ns harden-ssh; do
   cp "$ROOT_DIR/scripts/minikube/$script.sh" "$DIRECT_FIXTURE/scripts/minikube/$script.sh"
 done
+for script in undeploy cleanup-ns; do
+  cp "$ROOT_DIR/scripts/cluster/$script.sh" "$DIRECT_FIXTURE/scripts/cluster/$script.sh"
+done
 cp "$ROOT_DIR/scripts/minikube/common.py" "$DIRECT_FIXTURE/scripts/minikube/common.py"
 cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.py" "$DIRECT_FIXTURE/scripts/minikube/label-runner-nodes.py"
 cp "$ROOT_DIR/tests/cluster/verify_health.sh" "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
 cp "$ROOT_DIR/runners/qtile/defaults.sh" "$DIRECT_FIXTURE/runners/qtile/defaults.sh"
+cp "$ROOT_DIR/runners/qtile/manifests/tool-cache-pvc.yaml" "$DIRECT_FIXTURE/runners/qtile/manifests/tool-cache-pvc.yaml"
 printf 'DEFAULT_MINIKUBE_PROFILE=staging\n' > "$DIRECT_FIXTURE/.env"
 cat > "$DIRECT_FIXTURE/scripts/qtile-defaults.sh" <<'EOF'
 export DEFAULT_RUNNERSET_INSTALLATION_NAME=qtile
@@ -515,7 +573,11 @@ cat > "$DIRECT_BIN/kubectl" <<EOF
 #!/usr/bin/env bash
 printf 'kubectl:%s\n' "\$*" >> "$DIRECT_LOG"
 case "\$*" in
-  *"get ns"*) echo namespace/qtile-runners ;;
+  *"get ns"*"metadata.name"*) echo 'qtile-runners|Active' ;;
+  *"get ns"*) [[ -e "$DIRECT_FIXTURE/.ns-deleted" ]] || echo namespace/qtile-runners ;;
+  *"delete ns"*) : > "$DIRECT_FIXTURE/.ns-deleted" ;;
+  *"get pvc -n qtile-runners tool-cache-runnerset"*) echo Bound ;;
+  *"get pod -n qtile-runners debug"*) echo Running ;;
   *"get pod debug"*) echo pod/debug ;;
   *"get nodes -o json"*) echo '{"items":[{"metadata":{"name":"n1","labels":{"node-role":"worker"}}}]}' ;;
   *"get nodes"*) echo node/n1 ;;
@@ -532,10 +594,11 @@ cat > "$DIRECT_BIN/minikube" <<EOF
 #!/usr/bin/env bash
 printf 'minikube:%s\n' "\$*" >> "$DIRECT_LOG"
 EOF
-chmod +x "$DIRECT_BIN"/* "$DIRECT_FIXTURE/scripts"/{arc,minikube}/*.sh "$DIRECT_FIXTURE/scripts/minikube/label-runner-nodes.py" "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
+chmod +x "$DIRECT_BIN"/* "$DIRECT_FIXTURE/scripts"/{arc,cluster,minikube}/*.sh "$DIRECT_FIXTURE/scripts/minikube/label-runner-nodes.py" "$DIRECT_FIXTURE/tests/cluster/verify_health.sh"
 run_direct_suite() {
   (
     cd "$DIRECT_FIXTURE"
+    rm -f "$DIRECT_FIXTURE/.ns-deleted"
     PATH="$DIRECT_BIN:$PATH" bash scripts/arc/setup-qtile-tools.sh >/dev/null
     printf 'y\ny\n' | PATH="$DIRECT_BIN:$PATH" bash scripts/arc/cleanup-qtile-tools.sh >/dev/null
     FORCE_UNDEPLOY=true FORCE_DELETE_NAMESPACE=true PATH="$DIRECT_BIN:$PATH" \
@@ -547,14 +610,14 @@ run_direct_suite() {
   )
 }
 (unset DEFAULT_MINIKUBE_PROFILE; run_direct_suite)
-! grep -Fq -- 'prod' "$DIRECT_LOG"
+assert_no_match -Fq -- 'prod' "$DIRECT_LOG"
 grep -Fq -- '--context staging' "$DIRECT_LOG"
 grep -Fq -- '--kube-context staging' "$DIRECT_LOG"
 grep -Fq -- '-p staging' "$DIRECT_LOG"
 
 : > "$DIRECT_LOG"
 DEFAULT_MINIKUBE_PROFILE=explicit run_direct_suite
-! grep -Fq -- 'staging' "$DIRECT_LOG"
+assert_no_match -Fq -- 'staging' "$DIRECT_LOG"
 grep -Fq -- '--context explicit' "$DIRECT_LOG"
 grep -Fq -- '--kube-context explicit' "$DIRECT_LOG"
 grep -Fq -- '-p explicit' "$DIRECT_LOG"
@@ -571,7 +634,7 @@ cp "$ROOT_DIR/scripts/minikube/label-runner-nodes.py" "$DEPLOY_FIXTURE/scripts/m
 cp "$ROOT_DIR/scripts/lib/"*.sh "$DEPLOY_FIXTURE/scripts/lib/"
 cp "$ROOT_DIR/runners/base/values.runner-set.yaml" "$DEPLOY_FIXTURE/runners/base/values.runner-set.yaml"
 cp "$ROOT_DIR/runners/base/manifests/vpa-runners.yaml" "$DEPLOY_FIXTURE/runners/base/manifests/vpa-runners.yaml"
-printf 'export MIN_NODES=2\nexport MINIKUBE_CNI=calico\nexport DEFAULT_RUNNERSET_INSTALLATION_NAME=default-set\nexport DEFAULT_RUNNERS_NAMESPACE=default-runners\nexport DEFAULT_SECRET_NAME=secret\nexport DEFAULT_OVERRIDES_PATH=./runners/base/values.runner-set.yaml\n' \
+printf 'export MIN_NODES=2\nexport MINIKUBE_CNI=calico\nexport DEFAULT_RUNNERSET_INSTALLATION_NAME=default-set\nexport DEFAULT_RUNNERS_NAMESPACE=base-runners\nexport DEFAULT_SECRET_NAME=secret\nexport DEFAULT_OVERRIDES_PATH=./runners/base/values.runner-set.yaml\n' \
   > "$DEPLOY_FIXTURE/runners/default-defaults.sh"
 cat > "$DEPLOY_BIN/sudo" <<EOF
 #!/usr/bin/env bash
@@ -602,7 +665,7 @@ EOF
 cat > "$DEPLOY_BIN/kubectl" <<EOF
 #!/usr/bin/env bash
 printf 'kubectl:%s\n' "\$*" >> "$DEPLOY_LOG"
-if [[ "\$*" == *"apply -f -"* ]]; then cat >/dev/null; fi
+if [[ "\$*" == *"apply "*"-f -"* ]]; then cat >/dev/null; fi
 case "\$*" in
   *"get nodes -o json"*) echo '{"items":[{"metadata":{"name":"n1","labels":{"node-role":"worker"}}}]}' ;;
   *"get nodes"*) echo node/n1 ;;
@@ -628,8 +691,8 @@ chmod +x "$DEPLOY_BIN"/* "$DEPLOY_FIXTURE/scripts/minikube"/*.sh "$DEPLOY_FIXTUR
   : > "$DEPLOY_LOG"
   DEFAULT_MINIKUBE_PROFILE=staging GITHUB_TOKEN=dummy-token PATH="$DEPLOY_BIN:$PATH" \
     bash scripts/minikube/deploy.sh runners/default-defaults.sh <<< $'\n\n\n\n\n\n\n\n' >"$TEMP_DIR/deploy-output"
-  ! grep -Fq 'sudo:' "$DEPLOY_LOG"
-  ! grep -Fq 'systemctl:' "$DEPLOY_LOG"
+  assert_no_match -Fq 'sudo:' "$DEPLOY_LOG"
+  assert_no_match -Fq 'systemctl:' "$DEPLOY_LOG"
   grep -Fq 'diff upgrade arc ' "$DEPLOY_LOG"
   grep -Fxq "Cluster 'staging' reachable." "$TEMP_DIR/deploy-output"
   grep -Fq 'CoreDNS already configured' "$TEMP_DIR/deploy-output"

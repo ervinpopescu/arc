@@ -7,10 +7,15 @@ echo " Linting Helm manifests..."
 TEMP_CHART_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_CHART_DIR"' EXIT
 
-# Pull the reviewed chart version used by deploy.sh.
-ARC_CHART_VERSION=$(sed -n 's/^readonly ARC_CHART_VERSION="\([^"]*\)"$/\1/p' scripts/minikube/deploy.sh)
-if [[ -z "$ARC_CHART_VERSION" ]]; then
+# Pull the reviewed chart version used by deploy scripts and verify parity.
+ARC_CHART_VERSION=$(sed -n 's/^readonly ARC_CHART_VERSION="\([^"]*\)"$/\1/p' scripts/cluster/deploy.sh)
+MINIKUBE_ARC_CHART_VERSION=$(sed -n 's/^readonly ARC_CHART_VERSION="\([^"]*\)"$/\1/p' scripts/minikube/deploy.sh)
+if [[ -z "$ARC_CHART_VERSION" || -z "$MINIKUBE_ARC_CHART_VERSION" ]]; then
     echo " ARC chart version is not pinned in deploy.sh." >&2
+    exit 1
+fi
+if [[ "$ARC_CHART_VERSION" != "$MINIKUBE_ARC_CHART_VERSION" ]]; then
+    echo " ARC chart version mismatch: cluster=$ARC_CHART_VERSION vs minikube=$MINIKUBE_ARC_CHART_VERSION." >&2
     exit 1
 fi
 echo " Pulling ARC chart version $ARC_CHART_VERSION..."
@@ -23,10 +28,23 @@ CHART_PATH="$TEMP_CHART_DIR/gha-runner-scale-set"
 # namespace as the scale set and applied before its Helm release.
 base_pvc_namespace=$(awk '$1 == "namespace:" { print $2; exit }' runners/base/manifests/tool-cache-pvc.yaml)
 base_runner_namespace=$(awk -F'"' '/namespaceOverride:/ { print $2; exit }' runners/base/values.runner-set.yaml)
-pvc_apply_line=$(awk '/kubectl/ && /TOOLCACHE_PVC_YAML/ { print NR; exit }' scripts/minikube/deploy.sh)
-runner_install_line=$(grep -nF "helm_install \"\$RUNNER_INSTALLATION_NAME\"" scripts/minikube/deploy.sh | cut -d: -f1 || true)
-if [[ "$base_pvc_namespace" != "$base_runner_namespace" || -z "$pvc_apply_line" || -z "$runner_install_line" || "$pvc_apply_line" -ge "$runner_install_line" ]]; then
-    echo " Tool-cache PVC must match the base runner namespace and be applied before the runner chart."
+for deploy_script in scripts/cluster/deploy.sh scripts/minikube/deploy.sh; do
+    pvc_apply_line=$(awk '/(kubectl|ensure_tool_cache_pvc)/ && /TOOLCACHE_PVC_YAML/ { print NR; exit }' "$deploy_script")
+    runner_install_line=$(grep -nF "helm_install \"\$RUNNER_INSTALLATION_NAME\"" "$deploy_script" | cut -d: -f1 || true)
+    if [[ "$base_pvc_namespace" != "$base_runner_namespace" || -z "$pvc_apply_line" || -z "$runner_install_line" || "$pvc_apply_line" -ge "$runner_install_line" ]]; then
+        echo " Tool-cache PVC must match the base runner namespace and be applied before the runner chart ($deploy_script)."
+        exit 1
+    fi
+done
+
+# Single-node k3s compatibility: no ReadWriteMany PVCs and no node-role selectors
+# in runner manifests, values, or cluster-agnostic deployment scripts.
+if grep -rnF 'ReadWriteMany' runners/; then
+    echo " ReadWriteMany is not supported on single-node local-path storage; use ReadWriteOnce." >&2
+    exit 1
+fi
+if grep -rnE 'node-role[:=]' runners/ scripts/cluster/; then
+    echo " node-role selector is incompatible with single-node clusters." >&2
     exit 1
 fi
 
@@ -110,5 +128,12 @@ for component in recommender-deployment updater-deployment; do
         exit 1
     fi
 done
+
+echo " Verifying k3s infrastructure dispatch..."
+K3S_INFRA_OUTPUT=$(make --no-print-directory -n CLUSTER_RUNTIME=k3s KUBE_CONTEXT=k3s-prod DEFAULT_MINIKUBE_PROFILE= deploy-infra)
+if grep -Fq "minikube " <<<"$K3S_INFRA_OUTPUT"; then
+    echo "k3s deploy-infra must not invoke minikube" >&2
+    exit 1
+fi
 
 echo " Manifests passed linting."
