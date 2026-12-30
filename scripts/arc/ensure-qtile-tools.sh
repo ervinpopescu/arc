@@ -10,7 +10,7 @@ load_project_config "$SCRIPT_DIR/../.."
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/../../runners/qtile/defaults.sh"
 
-KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"
 NAMESPACE="${DEFAULT_RUNNERS_NAMESPACE:-qtile-runners}"
 RELEASE="${DEFAULT_RUNNERSET_INSTALLATION_NAME:-qtile}"
 
@@ -41,4 +41,4 @@ if [[ -n "$namespace_state" ]]; then
   fi
 fi
 
-exec "$SCRIPT_DIR/setup-qtile-tools.sh"
+KUBE_CONTEXT="$KUBE_CONTEXT" exec "$SCRIPT_DIR/setup-qtile-tools.sh"

@@ -4,8 +4,6 @@ metadata:
   name: debug
   namespace: qtile-runners
 spec:
-  nodeSelector:
-    node-role: worker
   securityContext:
     fsGroup: 123
   initContainers:

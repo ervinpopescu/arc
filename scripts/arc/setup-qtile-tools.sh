@@ -6,13 +6,15 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/../lib/load-config.sh"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/../lib/k8s-lock.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../lib/k8s-pvc.sh"
 load_project_config "$SCRIPT_DIR/../.."
 
 NAMESPACE="qtile-runners"
 POD_NAME="debug"
 PVC_YAML="$SCRIPT_DIR/../../runners/qtile/manifests/tool-cache-pvc.yaml"
 DEBUG_YAML="$SCRIPT_DIR/../../runners/qtile/manifests/debug.yaml"
-KUBE_CONTEXT="${DEFAULT_MINIKUBE_PROFILE:-prod}"
+KUBE_CONTEXT="${KUBE_CONTEXT:-${DEFAULT_MINIKUBE_PROFILE:-prod}}"
 kubectl() { command kubectl --context "$KUBE_CONTEXT" "$@"; }
 
 echo "  Setting up Qtile tools..."
@@ -54,9 +56,9 @@ while IFS= read -r pod; do
   fi
 done <<< "$active_pods"
 
-# 1. Apply PVC
+# 1. Apply PVC (preserve existing compatible claim such as legacy Minikube RWX)
 echo " Applying tool-cache PVC..."
-kubectl apply -f "$PVC_YAML"
+ensure_tool_cache_pvc "$PVC_YAML" "$NAMESPACE"
 
 # 2. Apply Debug Pod
 echo " Deploying debug pod..."
